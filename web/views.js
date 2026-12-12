@@ -17,25 +17,27 @@ function oneDay(F){const i=dayPick??D.length-1,d=D[i],made=d.projects.reduce((a,
 const VIEWS={wall,tracks,day:oneDay};
 
 // Renders: the finished work worth a look, one flat grid per day, newest first. The scan decides what is finished (collect.worth).
-let HERE=new URLSearchParams(location.search).get('session');let rk='all',rs=null,rsAsked=new URLSearchParams(location.search).get('session'),rkJump=new URLSearchParams(location.search).get('day');
+let HERE=new URLSearchParams(location.search).get('session');let rk='all',rs=null,rg=null,rsAsked=new URLSearchParams(location.search).get('session'),rkJump=new URLSearchParams(location.search).get('day');
 const RK=[['all','All'],['img','Images'],['vid','Videos'],['pdf','PDFs'],['page','Pages']];
 function rtile(list,i,d){const r=list[i],t=el('div','tile');t.title=r.n?`${r.n}, ${r.t}`:r.t;
  if(r.k==='page'){const a=el('a','pagecard rpage');a.href=`/p/${r.i}/page.html`;a.target='_blank';if(r.thumb){const m=media({i:r.thumb,n:r.n});load(m);a.append(m)}a.append(el('span',null,r.n||'Page'));t.append(a)}
  else{const m=media(r);load(m);t.append(m);t.onclick=()=>{shownFiles=list.filter(x=>x.k!=='page');look(shownFiles.indexOf(r),t)}}
  if(r.k==='vid')t.append(el('span','badge','Video'));if(r.k==='pdf')t.append(el('span','badge','PDF'));
- if(r.p&&!DATA.showcase){const c=el('span','who',r.p+(r.x?` +${r.x}`:''));c.onclick=e=>{e.stopPropagation();const k=cards.find(k=>k.i===d&&k.p.name===r.p);if(k){origin=t;current=k;spread(k)}};t.append(c)}
+ if(r.p&&!DATA.showcase){const c=el('span','who',(r.g||r.p)+(r.x?` +${r.x}`:''));c.onclick=e=>{e.stopPropagation();const k=cards.find(k=>k.i===d&&k.p.name===r.p);if(k){origin=t;current=k;spread(k)}};t.append(c)}
  return t}
 function renders(F){
  if(D.every(d=>!('renders' in d))){F.append(el('h1',null,'Worth seeing'),el('p','daysub','Reading your projects…'));setTimeout(async()=>{try{const r=await fetch('data.json');if(r.ok&&(await r.json()).days.some(d=>'renders' in d))location.reload()}catch{}if(mode==='renders')setTimeout(()=>feed(),3000)},2500);return}
  const SS=DATA.sessions||[];if(rsAsked){const at=SS.findIndex(s=>s.id===rsAsked);rs=at>=0?at:null;rsAsked=null}
- const mineR=r=>rs===null||(r.s||[]).includes(rs);
+ const mineR=r=>(rs===null||(r.s||[]).includes(rs))&&(rg===null||(r.g||r.p)===rg);
  const days=D.map((d,i)=>[d,i]).filter(([d])=>(d.renders||[]).some(mineR)).reverse(),count=k=>days.reduce((a,[d])=>a+d.renders.filter(r=>mineR(r)&&(k==='all'||r.k===k)).length,0);
  F.append(el('h1',null,'Worth seeing'));const chips=el('div','rchips');
  RK.forEach(([k,say])=>{if(k!=='all'&&!count(k)&&rk!==k)return;const b=el('button',k===rk?'on':'',`${say} ${count(k)}`);b.onclick=()=>{rk=k;feed()};chips.append(b)});F.append(chips);
  if(SS.length){const row=el('div','rchips rsess');const b0=el('button',rs===null?'on':'','Everything');b0.onclick=()=>{rs=null;feed()};row.append(b0);const here=SS.findIndex(s=>s.id===HERE);SS.forEach((s,n)=>{if(n>=7&&n!==rs&&n!==here)return;const b=el('button',n===rs?'on':'',(n===here?'This session: ':'')+s.t+' · '+s.n);b.title=s.t;b.onclick=()=>{rs=n;feed()};row.append(b)});F.append(row)}
+ {const tally={};D.forEach(d=>(d.renders||[]).forEach(r=>{const g=r.g||r.p;if(g)tally[g]=(tally[g]||0)+1}));const gs=Object.entries(tally).sort((a,b)=>b[1]-a[1]);
+  if(gs.length>1){const row=el('div','rchips rsess');const b0=el('button',rg===null?'on':'','All projects');b0.onclick=()=>{rg=null;feed()};row.append(b0);gs.forEach(([g,n],k)=>{if(k>=10&&g!==rg)return;const b=el('button',g===rg?'on':'',`${g} ${n}`);b.onclick=()=>{rg=g;feed()};row.append(b)});F.append(row)}}
  if(!days.length){F.append(el('p','daysub',rs===null?'Nothing finished in this window.':'Nothing from this session yet. Pick Everything to see the day.'));return}
  let hid={},shown=0;
- days.forEach(([d,i],n)=>{const list=d.renders.filter(r=>mineR(r)&&(rk==='all'||r.k===rk)&&(!query||(r.p||'').toLowerCase().includes(query)));
+ days.forEach(([d,i],n)=>{const list=d.renders.filter(r=>mineR(r)&&(rk==='all'||r.k===rk)&&(!query||((r.g||'')+' '+(r.p||'')).toLowerCase().includes(query)));
   Object.entries(d.hid||{}).forEach(([k,v])=>hid[k]=(hid[k]||0)+v);if(!list.length)return;shown+=list.length;
   const sec=el('section','rday');sec.dataset.d=i;sec.append(el('h2',null,`${d.label}, ${d.date}`),el('small',null,`${list.length} ${list.length===1?'thing':'things'}`));
   const g=el('div','rgrid');list.forEach((r,k)=>g.append(rtile(list,k,i)));sec.append(g);F.append(sec)});

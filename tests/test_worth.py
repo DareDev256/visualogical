@@ -26,6 +26,15 @@ class Worth(unittest.TestCase):
     def test_video_in_tests_folder_kept_images_not(self):
         rows, hid = collect.worth([row("tests/2026-12-11/cut-v3.mp4"), row("tests/2026-12-11/b.png"), row("raw/c.mp4")])
         self.assertEqual(paths(rows), ["cut-v3.mp4"]); self.assertEqual(hid["draft folders"], 2)
+    def test_names_file_groups_folders(self):
+        import tempfile
+        f = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False); f.write("# c\nidiots-* = Channel One\nsolo = Solo Name\n"); f.close()
+        old = collect.NAMES_FILE; collect.NAMES_FILE = f.name
+        try:
+            self.assertEqual(collect.group_of("idiots-site"), "Channel One"); self.assertEqual(collect.group_of("IDIOTS-x"), "Channel One")
+            self.assertEqual(collect.group_of("other"), "")
+        finally: collect.NAMES_FILE = old; os.unlink(f.name)
+        self.assertEqual(collect.group_of("anything-without-file") if not os.path.exists(old) else "", "")
     def test_versions_keep_final(self):
         rows, hid = collect.worth([row("out/film-v1.mp4", t=5), row("out/film-final.mp4", t=1), row("out/film-v2.mp4", t=9)])
         self.assertEqual(paths(rows), ["film-final.mp4"]); self.assertEqual(hid["versions"], 2)

@@ -8,6 +8,7 @@
 - **Session chips** in Renders: one chip per agent session that wrote, printed or named a render (read from Claude Code's local transcripts in `~/.claude/projects`, last 3 days, nothing leaves the Mac). `visualogical renders --session <id>` opens on one; Claude Code's `$CLAUDE_CODE_SESSION_ID` is that id.
 - **Phone view**: `visualogical remote on` serves the same pages, read only, on the Tailscale address only (port 47833). Each request is checked with `tailscale whois`: only devices of the same Tailscale user as this Mac are answered; every write, open and token route is refused. `visualogical remote` prints the address, `remote off` stops it.
 - **More folders**: list extra folders in `~/.config/work-timeline/roots.txt` (one per line, `~` allowed); each folder's children are read as projects, so work saved outside the projects folder shows up. Videos inside `tests/`, `examples/`, `samples/` or `probes/` folders are kept in Renders (finished cuts often land there); images in those folders stay hidden.
+- **Display names**: `~/.config/work-timeline/names.txt` (`folder-name = Display name`, `*` allowed) groups several folders under one name in Renders, with a row of project chips to filter by it.
 - Tests: `python3 -m unittest discover tests`.
 
 ## 0.1.0 (unreleased)

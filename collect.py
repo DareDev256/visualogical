@@ -84,6 +84,16 @@ def extra_roots():
             if p and os.path.isdir(p) and p != ROOT and not beneath(p, ROOT) and p != os.path.expanduser("~") and p != "/": out.append(p)
     except OSError: pass
     return out
+NAMES_FILE = os.path.expanduser("~/.config/work-timeline/names.txt")  # "folder-name = Display name" per line, * allowed; folders with one display name are grouped in Renders
+def group_of(name):
+    try:
+        for line in open(NAMES_FILE, encoding="utf-8"):
+            line = line.split("#")[0].strip()
+            if "=" not in line: continue
+            pat, _, label = line.partition("=")
+            if fnmatch.fnmatch(name.lower(), pat.strip().lower()) and label.strip(): return label.strip()
+    except OSError: pass
+    return ""
 def scan():
     now = dt.datetime.now(); first = now.date() - dt.timedelta(days=DAYS - 1); since = dt.datetime.combine(first, dt.time()).timestamp()
     data = collections.defaultdict(lambda: collections.defaultdict(lambda: {"media": [], "pages": [], "pdfs": [], "log": []})); where = {}; paths = {}; pagedirs = {}; SIZES = {}
@@ -165,6 +175,8 @@ def scan():
         for m, p, name, more, kind in made:
             r = pageitem(m, p) if kind == "page" else item(m, p)
             r.update(k=kind, p=name, t=dt.datetime.fromtimestamp(m).strftime("%H:%M"))
+            g = group_of(name)
+            if g: r["g"] = g
             if more: r["x"] = more
             renders.append(r)
         projects.sort(key=lambda p: (-bool(p["files"]), -(p["total"] + 20 * len(p["pages"]) + 3 * p["commits"])))
@@ -176,6 +188,6 @@ def scan():
             for p in day["projects"]:
                 p.update(log=[], pages=[])
                 for f in p["files"]: f["n"] = ""
-            day["renders"] = [dict(r, n="", p="") for r in day["renders"] if r["k"] in ("img", "vid")]
+            day["renders"] = [dict(r, n="", p="", g="") for r in day["renders"] if r["k"] in ("img", "vid")]
             day["projects"] = [p for p in day["projects"] if p["files"]]
     return {"built": f"{now:%b %-d %H:%M}", "at": int(now.timestamp()), "days": days, "info": info, "showcase": bool(ONLY)}, paths, pagedirs
