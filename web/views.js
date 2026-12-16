@@ -1,7 +1,7 @@
 // Three more looks over the same scan: Wall (a column a day), Tracks (projects like an editor), Day (one day, big).
 // They draw only when chosen, and pictures load as they come into view, so the canvas stays as quick as before.
 let dayPick=null;
-const EXT={};  // what a private copy adds (private.js): ready, changed, sessions, renders
+const EXT={};  // what a private copy adds (private.js): setup, ready, changed, sessions, renders, and apps: whole pages shown as a view
 const wanted=p=>p.name.toLowerCase().includes(query);
 const filesOf=d=>d.projects.filter(wanted).flatMap(p=>p.files.filter(filter==='page'?()=>false:kind));
 function shot(list,i,cls,label,later){const f=list[i],t=el('div','tile '+(cls||'')),m=media(f);later||load(m);t.append(m);if(f.v)t.append(el('span','badge','Video'));if(label)t.append(el('span','who',label));t.title=`${f.n}, ${f.t}`;t.onclick=()=>{shownFiles=list;look(i,t)};return t}
@@ -22,7 +22,7 @@ let HERE=new URLSearchParams(location.search).get('session');let rk='all',rs=nul
 const RK=[['all','All'],['img','Images'],['vid','Videos'],['pdf','PDFs'],['page','Pages']];
 function rtile(list,i,d){const r=list[i],t=el('div','tile');t.title=r.n?`${r.n}, ${r.t}`:r.t;
  if(r.k==='page'){const a=el('a','pagecard rpage');a.href=`/p/${r.i}/page.html`;a.target='_blank';if(r.thumb){const m=media({i:r.thumb,n:r.n});lazy(m);a.append(m)}a.append(el('span',null,r.n||'Page'));t.append(a)}
- else{const m=media(r);lazy(m);t.append(m);t.onclick=()=>{shownFiles=list.filter(x=>x.k!=='page');look(shownFiles.indexOf(r),t)}}
+ else{const m=media(r,r.k==='vid'?'t':'m');lazy(m);t.append(m);t.onclick=()=>{shownFiles=list.filter(x=>x.k!=='page');look(shownFiles.indexOf(r),t)}}
  if(r.k==='vid')t.append(el('span','badge','Video'));if(r.k==='pdf')t.append(el('span','badge','PDF'));
  if(r.p&&!DATA.showcase){const c=el('span','who',(r.g||r.p)+(r.x?` +${r.x}`:''));c.onclick=e=>{e.stopPropagation();const k=cards.find(k=>k.i===d&&k.p.name===r.p);if(k){origin=t;current=k;spread(k)}};t.append(c)}
  return t}
@@ -47,3 +47,29 @@ function renders(F){
  if(left.length)F.append(el('p','rhid',`Left out: ${left.map(([k,v])=>`${v.toLocaleString('en-US')} ${k}`).join(', ')}.`));
  if(rkJump){const hit=D.findIndex(d=>d.date.toLowerCase()===rkJump.toLowerCase());rkJump=null;if(hit>=0)requestAnimationFrame(()=>F.querySelector(`[data-d="${hit}"]`)?.scrollIntoView())}}
 VIEWS.renders=renders;
+/* Making now: renders and generations as they happen. A tile grows in, shows the newest frame, and lands with one short zoom.
+   Finished ones stay for a moment, then leave. Nothing here when nothing is being made. */
+const MAKE={tiles:new Map(),gone:new Set(),soon:0};
+const clockOf=s=>s<60?`${s}s`:s<3600?`${Math.floor(s/60)}m`:`${Math.floor(s/3600)}h ${Math.floor(s%3600/60)}m`;
+async function making(){clearTimeout(MAKE.soon);let rows=null;
+ if(DATA&&!DATA.showcase&&!DATA.remote&&document.visibilityState==='visible')try{const r=await fetch('jobs.json');if(r.ok)rows=await r.json()}catch{}
+ if(rows)drawMaking(rows);MAKE.soon=setTimeout(making,rows&&rows.some(j=>j.state==='running')?700:3000)}
+function drawMaking(rows){let box=document.getElementById('making');if(!box){if(!rows.length)return;box=el('div');box.id='making';box.setAttribute('aria-label','Making now');document.body.append(box)}
+ const show=rows.filter(j=>!MAKE.gone.has(j.id)).slice(-6),keep=new Set(show.map(j=>j.id));
+ for(const [id,t] of MAKE.tiles)if(!keep.has(id))leaveMaking(id,t);
+ for(const j of show){let t=MAKE.tiles.get(j.id);if(!t){t=makingTile(j);MAKE.tiles.set(j.id,t);box.append(t.box);
+   if(!calm)t.box.animate([{width:0,marginLeft:'-10px',opacity:0,transform:'translateY(14px) scale(.8)'},{width:'176px',marginLeft:0,opacity:1,transform:'none'}],{duration:250,easing:'cubic-bezier(.16,1,.3,1)'})}
+  tellMaking(t,j)}}
+function makingTile(j){const t={box:el('button','make'),shot:0,state:''};t.pic=el('div','mpic');t.name=el('b',null,j.label);t.sub=el('small');t.bar=el('i','mbar');const words=el('span','mwords');words.append(t.name,t.sub);t.box.append(t.pic,words,t.bar);
+ t.box.onclick=()=>{const j=t.j;if(j.out){shownFiles=[{i:'job-'+j.id,n:j.out,t:'just made',v:j.v,k:j.v?'vid':'img'}];look(0,t.box)}else if(j.state!=='running'){MAKE.gone.add(j.id);leaveMaking(j.id,t)}};return t}
+function leaveMaking(id,t){MAKE.tiles.delete(id);if(calm){t.box.remove();return}t.box.animate([{width:'176px',opacity:1},{width:0,marginLeft:'-10px',opacity:0,transform:'scale(.8)'}],{duration:200,easing:'ease-out'}).onfinish=()=>t.box.remove()}
+// The next frame is decoded before it is shown, so the picture changes without a blink.
+function frameMaking(t,src,then){const m=new Image;m.decoding='async';m.src=src;m.decode().then(()=>{const old=t.pic.lastChild;t.pic.append(m);if(old&&!calm)m.animate([{opacity:0},{opacity:1}],{duration:180}).onfinish=()=>old.remove();else old?.remove();then?.()}).catch(()=>then?.())}
+function tellMaking(t,j){const was=t.state;t.j=j;t.state=j.state;t.box.className='make '+j.state+(j.progress===null?' unsure':'');t.box.title=[j.label,j.project,j.note].filter(Boolean).join('\n');
+ const age=clockOf(Math.max(0,Math.round(Date.now()/1000-j.started))),pct=j.progress!==null&&j.state==='running'?Math.round(j.progress*100)+'%':'';
+ t.sub.textContent=j.state==='running'?[j.tool,pct||age,!pct&&j.note].filter(Boolean).join(' · '):j.state==='done'?`${j.tool} · done`:j.state==='stalled'?`${j.tool} · quiet for 10 min`:`${j.tool} · stopped`;
+ t.bar.style.transform=j.progress===null?'':`scaleX(${j.state==='done'?1:j.progress})`;
+ if(j.state==='done'&&was!=='done'){const pow=()=>{if(calm)return;t.box.animate([{transform:'none',filter:'brightness(1)'},{transform:'scale(1.16)',filter:'brightness(1.35)',offset:.4},{transform:'none',filter:'brightness(1)'}],{duration:360,easing:'cubic-bezier(.3,0,.2,1)'})};
+  if(j.out)frameMaking(t,`/m/job-${j.id}`,pow);else pow();setTimeout(()=>{MAKE.gone.add(j.id);if(MAKE.tiles.get(j.id)===t)leaveMaking(j.id,t)},45000);if(was)setTimeout(()=>window.fresh?.(),2500);return}
+ if(j.shot&&j.shot!==t.shot&&j.state==='running'){t.shot=j.shot;frameMaking(t,`/f/shot-${j.id}?${j.shot}`)}}
+document.addEventListener('visibilitychange',making);setTimeout(making,600);

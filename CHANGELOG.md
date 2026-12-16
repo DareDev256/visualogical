@@ -7,6 +7,8 @@
 - Scans run in their own process, so pictures and pages never wait for one. A quick scan skips the projects nobody touched.
 - A picture saved again under the same name is fetched again (its thumbnail used to stay old for a day).
 - Long lists (Renders, Scroll, Wall) hold only the pictures near the view. The Day view opens on the last day with work in it.
+- **Making now**: a strip of tiles while something is being rendered. The newest frame, the progress, and one short zoom when it lands. Any ffmpeg or Remotion render shows; run others as `./live-job --label "Name" --out FILE -- <command>`.
+- Renders shows sharp pictures for tall and wide files. No more empty pill in its bar.
 - A key reaches a running window in milliseconds through `mac/toggle.c`, instead of starting a second copy of the app. ⌘Q tucks the window away; Shift ⌘Q quits. `visualogical build` rebuilds and restarts it after an update.
 - `mac/bench.sh URL out.json` times the real window without showing it.
 

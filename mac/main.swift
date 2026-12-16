@@ -90,6 +90,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate
             Bench.hideWindow(panel, web)
             show(activate: false)
             if benchOut == "hold" { listen(); return }   // stay, hidden, to time the key
+            if let shot = benchOut, shot.hasPrefix("shot:") { Bench.shoot(web, to: String(shot.dropFirst(5))); return }   // a picture with everything moving as on screen
             bench = Bench(self); bench?.start()
             return
         }
@@ -301,6 +302,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate
     @objc func tuck(_ sender: Any?) { hide() }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame else { return }   // an app shown inside the page never drives the window
         switch message.body as? String {
         case "min": hide()
         case "film": relaunch(current.contains(":47832") ? "" : "showcase")

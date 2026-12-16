@@ -10,6 +10,16 @@ final class Bench {
     var result: [String: Any] = [:]
     init(_ host: App) { self.host = host }
 
+    /// Wait for the page to settle (BENCH_WAIT seconds, 6 if unset), save what it shows, quit.
+    static func shoot(_ web: WKWebView, to path: String) {
+        let wait = Double(ProcessInfo.processInfo.environment["BENCH_WAIT"] ?? "") ?? 6
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+            web.takeSnapshot(with: nil) { image, _ in
+                if let t = image?.tiffRepresentation, let png = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: path)) }
+                exit(0)
+            }
+        }
+    }
     static func hideWindow(_ panel: NSPanel, _ web: WKWebView) {
         panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
         panel.ignoresMouseEvents = true

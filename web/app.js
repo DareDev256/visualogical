@@ -27,7 +27,7 @@ function media(f,size){const m=el('img');m.dataset.src=pic(f,size);m.decoding='a
 const load=m=>{if(!m.getAttribute('src'))m.src=m.dataset.src};
 // In the scrolling views a picture is held only while it is near the view, so a long list costs no more than a short one.
 let eye=null;const lazy=m=>{eye||=new IntersectionObserver(es=>es.forEach(({target:m,isIntersecting})=>{if(isIntersecting)load(m);else if(m.getAttribute('src')){m.removeAttribute('src');m.classList.remove('in')}}),{root:$('#feed'),rootMargin:'1400px'});eye.observe(m)};
-function main(){
+function main(){EXT.setup?.();
 document.body.classList.toggle('remote',!!DATA.remote);
 lay();WW=D.length*W;document.body.classList.toggle('long',D.length>45);makeScrub();to.s=1;to.x=innerWidth-WW-20;to.y=TOP;try{const v=JSON.parse(localStorage['view.cam']||'null');if(v&&Number.isFinite(v.dx)&&Number.isFinite(v.y)&&Number.isFinite(v.s)){to.s=v.s;to.x=innerWidth-WW-20+v.dx;to.y=v.y}}catch{}clamp(to);jump();place();jump();fill();const first=localStorage['set.start'];const start=first&&first!=='last'?first:localStorage.mode;const Q=new URLSearchParams(location.search);if(Q.get('lens')==='renders'||DATA.remote&&!Q.get('lens')&&!WANT){const k=Q.get('kind');rk=['img','vid','pdf','page'].includes(k)?k:'all';setMode('renders')}else if(start&&start!=='canvas'&&document.querySelector(`#mode [data-m="${start}"]`))setMode(start);requestAnimationFrame(()=>arrive());EXT.ready?.();ink();$('#film').classList.toggle('lit',!!DATA.showcase)}
 /* A month is hundreds of cards and thousands of pictures. Each card is a record; its element exists only while it is near the view. */
@@ -124,13 +124,13 @@ function look(i,from){if(from)lookFrom=from;at=(i+shownFiles.length)%shownFiles.
 function shut(){const box=$('#look'),m=box.querySelector('img,video');box.classList.remove('shown');if(m&&lookFrom?.isConnected)flip(m,lookFrom.getBoundingClientRect(),true);setTimeout(()=>{box.hidden=true;box.querySelector('figure').textContent=''},calm?0:260)}
 $('#look').onclick=e=>{if(!e.target.closest('img,video,iframe,.pill'))shut()};
 /* compact scroll view: native scrolling, newest first */
-function feed(){if(!D)return;const F=$('#feed');eye?.disconnect();eye=null;F.textContent='';F.className='v-'+mode;if(VIEWS[mode])return VIEWS[mode](F);[...D].reverse().forEach((day,r)=>{const s=el('section','fday');s.append(el('h2',null,`${day.label}, ${day.date}`));
+function feed(){if(!D||EXT.apps?.[mode])return;const F=$('#feed');eye?.disconnect();eye=null;F.textContent='';F.className='v-'+mode;if(VIEWS[mode])return VIEWS[mode](F);[...D].reverse().forEach((day,r)=>{const s=el('section','fday');s.append(el('h2',null,`${day.label}, ${day.date}`));
  day.projects.forEach(p=>{if(!p.name.toLowerCase().includes(query))return;if(filter==='page'){if(!p.pages.length)return;const row=el('div','pages');p.pages.forEach(g=>row.append(pageCard(g)));s.append(el('h3',null,p.name),row);return}if(!p.files.length)return;const files=p.files.filter(kind);if(!files.length)return;const k=cards.find(c=>c.p===p);const h=el('h3',null,p.name);h.append(el('span','meta',` ${p.total} files`));h.onclick=()=>{origin=h;current=k;spread(k)};
   const g=el('div','mini');files.slice(0,24).forEach((f,i)=>{const t=el('div','tile'),m=media(f);lazy(m);t.append(m);if(f.v)t.append(el('span','badge','Video'));t.title=f.n;t.onclick=()=>{shownFiles=files;look(i,t)};g.append(t)});s.append(h,g)});F.append(s)})}
 function ink(){const b=$('#mode .on');if(b)$('#ink').style.transform=`translateX(${b.offsetLeft}px)`}
-function setMode(m){mode=m;document.body.classList.toggle('lens',m==='renders');[...$('#mode').querySelectorAll('button')].forEach(x=>x.classList.toggle('on',x.dataset.m===m));ink();$('#feed').hidden=m==='canvas';world.hidden=m!=='canvas';localStorage.mode=m;if(!D)return;if(m!=='canvas')feed();else{paint();fill()}}
+function setMode(m){const app=!!EXT.apps?.[m];EXT.app?.(app?m:null);document.body.classList.toggle('inapp',app);mode=m;document.body.classList.toggle('lens',m==='renders');[...$('#mode').querySelectorAll('button')].forEach(x=>x.classList.toggle('on',x.dataset.m===m));ink();$('#feed').hidden=m==='canvas'||app;world.hidden=m!=='canvas';localStorage.mode=m;if(!D||app)return;if(m!=='canvas')feed();else{paint();fill()}}
 $('#mode').onclick=e=>{const b=e.target.closest('button');if(b)setMode(b.dataset.m)};
-function goToday(){if(!D)return;if(mode!=='canvas'){dayPick=null;feed();$('#feed').scrollTo({top:0,behavior:'smooth'})}else goDay(D.length-1,1)}
+function goToday(){if(!D)return;if(EXT.apps?.[mode])setMode('canvas');if(mode!=='canvas'){dayPick=null;feed();$('#feed').scrollTo({top:0,behavior:'smooth'})}else goDay(D.length-1,1)}
 $('#today').onclick=goToday;
 /* filter, find, keys */
 function place(){const used=D.map(()=>0);for(const k of cards){const p=k.p,has=filter==='all'||(filter==='page'?p.pages.length:p.files.some(kind)),out=!has||!p.name.toLowerCase().includes(query);k.out=!!out;if(out)continue;const n=used[k.i]++,x=(n%2)*CW,y=HEAD+Math.floor(n/2)*CH;k.x=k.i*W+x;k.y=y;if(k.c){k.c.style.left=x+'px';k.c.style.top=y+'px'}}}

@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""live-job: run any command and let the screen watch it work.
+
+  live-job --tool ffmpeg --label "Trailer, pass 2" --out out.mp4 -- ffmpeg -i in.mov ... out.mp4
+
+The command runs exactly as it would alone: same output, same keys, same exit code. Beside it, one small file says how
+it is going: ~/.local/state/live-jobs/<id>.json, replaced whole each time (never half written).
+  { v:1, id, tool, label, project, state: running|done|failed, progress: 0..1 or null, preview, output, started, updated, note }
+Progress is read from ffmpeg and Remotion lines; anything else has none. A simple ffmpeg video also leaves its newest
+frame as the preview (--no-peek turns that off). If the feed cannot be written the command still runs.
+"""
+import datetime, json, os, re, shutil, signal, subprocess, sys, threading, time
+
+FEED = os.environ.get("LIVE_JOBS") or os.path.expanduser("~/.local/state/live-jobs")
+KEEP = 24 * 3600
+VIDEO = (".mp4", ".mov", ".mkv", ".webm", ".m4v")
+PICTURE = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+CLOCK = r"(\d+):(\d\d):(\d\d(?:\.\d+)?)"
+iso = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class Job:
+    def __init__(self, tool, label, out):
+        now = datetime.datetime.now()
+        self.id = f"{now:%Y%m%d-%H%M%S}-{os.getpid()}"
+        self.path = os.path.join(FEED, self.id + ".json"); self.picture = os.path.join(FEED, self.id + ".jpg")
+        self.lock = threading.Lock(); self.wrote = 0
+        self.d = {"v": 1, "id": self.id, "tool": tool, "label": label, "project": project(out), "state": "running",
+                  "progress": None, "preview": None, "output": out, "started": iso(), "updated": iso(), "note": ""}
+
+    def save(self, force=True, **new):
+        """Never raises: the feed is a courtesy, the command is the job."""
+        with self.lock:
+            self.d.update(new)
+            if not force and time.time() - self.wrote < .4: return
+            self.wrote = time.time(); self.d["updated"] = iso()
+            try:
+                os.makedirs(FEED, mode=0o700, exist_ok=True)
+                tmp = f"{self.path}.{os.getpid()}.tmp"
+                with open(tmp, "w") as f: json.dump(self.d, f, ensure_ascii=False)
+                os.replace(tmp, self.path)
+            except OSError: pass
+
+
+def project(out):
+    """The folder of work this belongs to: the git root above the output, else above here, else the folder itself."""
+    for start in ([os.path.dirname(out)] if out else []) + [os.getcwd()]:
+        d = start
+        while d and d != os.path.dirname(d) and d != os.path.expanduser("~"):
+            if os.path.exists(os.path.join(d, ".git")): return os.path.basename(d)
+            d = os.path.dirname(d)
+    return os.path.basename(os.getcwd())
+
+
+def prune():
+    """Jobs older than a day leave the feed. Only names this script makes are touched."""
+    try:
+        for n in os.listdir(FEED):
+            p = os.path.join(FEED, n)
+            if re.match(r"\d{8}-\d{6}-\d+\.(json|jpg)(\.|$)|claim-", n) and time.time() - os.lstat(p).st_mtime > KEEP: os.remove(p)
+    except OSError: pass
+
+
+def peek(cmd, picture):
+    """A second, tiny output that keeps the newest finished frame as a JPEG. Only for an ffmpeg command whose shape we are
+    sure of (one video file at the very end); the first output is encoded exactly as before."""
+    if os.path.basename(cmd[0]) != "ffmpeg" or len(cmd) < 4 or not cmd[-1].lower().endswith(VIDEO): return cmd
+    if "-i" not in cmd or any(a in cmd for a in ("-f", "-vn", "-filter_script", "-filter_complex_script", "-/filter_complex", "-pass", "-progress",
+            "-shortest", "-frames:v", "-vframes", "-fs")): return cmd                   # a second output would not stop where the first does
+    last = len(cmd) - 1 - cmd[::-1].index("-i") + 2
+    if any(a.lower().endswith(VIDEO + PICTURE) for a in cmd[last:-1]): return cmd        # more than one output
+    codec = [cmd[k + 1] for k, a in enumerate(cmd[:-1]) if a in ("-c", "-c:v", "-vcodec", "-codec", "-codec:v")]
+    if "copy" in codec: return cmd                                                      # nothing is drawn, and it is quick
+    small = "fps=2,scale=640:-2"
+    tail = ["-an", "-sn", "-dn", "-q:v", "5", "-update", "1", "-atomic_writing", "1", "-f", "image2", picture]   # never -y: that would also silence the question about his own file
+    limit = []
+    for k in range(last, len(cmd) - 2):
+        if cmd[k] in ("-t", "-to", "-ss"): limit += cmd[k:k + 2]
+    graphs = [k for k, a in enumerate(cmd) if a in ("-filter_complex", "-lavfi")]
+    if graphs:
+        maps = [k for k in range(last, len(cmd) - 2) if cmd[k] == "-map" and re.fullmatch(r"\[\w+\]", cmd[k + 1])]
+        if len(graphs) != 1: return cmd
+        g = graphs[0] + 1
+        # The video is the one label that is not fed by an audio filter. Unsure: no picture.
+        video = [k for k in maps if re.search(r"(?:^|[,;\]])\s*(?:scale|format|fps|overlay|concat|xfade|setsar|setpts|drawtext|eq|fade|crop|pad|zoompan|null|subtitles|ass|lut3d|trim|tpad|hstack|vstack|blend|colorbalance|unsharp|noise|vignette)\b[^;\[]*" + re.escape(cmd[k + 1]) + r"\s*(?:;|$)", cmd[g])
+                 and not (re.search(r"concat=[^;\[]*a=1[^;\[]*" + re.escape(cmd[k + 1]), cmd[g]))]
+        if len(video) != 1: return cmd
+        new = list(cmd); label = cmd[video[0] + 1]
+        new[g] = cmd[g].rstrip().rstrip(";") + f";{label}split=2[lj_main][lj_peek0];[lj_peek0]{small}[lj_peek]"
+        new[video[0] + 1] = "[lj_main]"
+        return new + ["-map", "[lj_peek]"] + limit + tail
+    if "-map" in cmd[last:] or not any(has_video(cmd[k + 1]) for k, a in enumerate(cmd[:-1]) if a == "-i"): return cmd
+    own = [cmd[k + 1] for k in range(last, len(cmd) - 2) if cmd[k] in ("-vf", "-filter:v")]
+    return cmd + limit + ["-vf", ",".join(own[-1:] + [small])] + tail
+
+
+def has_video(path):
+    """A real moving picture inside (V leaves out cover art)."""
+    try:
+        got = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "V", "-show_entries", "stream=index", "-of", "csv=p=0", path],
+                             capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+        return bool(got.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired): return False
+
+
+class Reader:
+    """Looks over the command's shoulder: the lines it prints go through untouched, and the numbers in them become progress."""
+    def __init__(self, job, cmd):
+        self.job = job; self.rest = b""; self.total = 0; self.parts = {}; self.last = ""
+        at = len(cmd) - 1 - cmd[::-1].index("-i") if "-i" in cmd else 0                  # options after the last input are the output's
+        self.limit = next((seconds(cmd[k + 1]) for k in range(at, len(cmd) - 1) if cmd[k] == "-t"), 0)
+        # Cut or joined inputs: the result's length is not any input's, so without a stated length there is no honest number.
+        self.odd = any(a in ("-t", "-to", "-ss", "-stream_loop", "-loop") for a in cmd[:at]) or bool(re.search(r"concat|xfade|trim|setpts|atempo|tpad|loop|select", " ".join(cmd)))
+
+    def feed(self, data):
+        *lines, self.rest = re.split(rb"[\r\n]", self.rest + data)
+        self.rest = self.rest[-4000:]
+        for l in lines: self.line(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l.decode("utf-8", "replace")).strip())
+
+    def line(self, s):
+        if not s: return
+        self.last = s
+        m = re.search(r"Duration: " + CLOCK, s)
+        if m: self.total = max(self.total, clock(m)); return
+        m = re.search(r"\btime=" + CLOCK, s)
+        if m:
+            total = self.limit if self.odd or not self.total else min(self.total, self.limit or self.total)
+            if total: self.job.save(False, progress=round(min(.99, clock(m) / total), 3))
+            return
+        m = re.search(r"\b(render|encod|stitch)\w*\b\D{0,60}?(\d+)\s*/\s*(\d+)", s, re.I)     # Remotion
+        if m and int(m[3]):
+            self.parts[m[1].lower()[:6]] = min(1, int(m[2]) / int(m[3]))
+            done = .9 * self.parts.get("render", 0) + .1 * max(self.parts.get("encod", 0), self.parts.get("stitch", 0))
+            self.job.save(False, progress=round(min(.99, done), 3))
+
+
+def clock(m): return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
+def seconds(t):
+    m = re.fullmatch(CLOCK, t)
+    try: return clock(m) if m else float(t)
+    except ValueError: return 0
+
+
+def remotion_frames(job, stop):
+    """Remotion draws its frames into a temp folder before the video exists. Copy the newest now and then."""
+    import tempfile
+    begun = time.time(); mine = None; root = tempfile.gettempdir()
+    while not stop.wait(1):
+        try:
+            if not mine:
+                for e in os.scandir(root):
+                    if not e.name.startswith("react-motion-render") or e.stat().st_mtime < begun - 1: continue
+                    try: os.close(os.open(os.path.join(FEED, "claim-" + e.name), os.O_CREAT | os.O_EXCL | os.O_WRONLY)); mine = e.path; break
+                    except FileExistsError: pass                                        # another render's folder
+                continue
+            shots = sorted((e for e in os.scandir(mine) if e.name.lower().endswith((".jpeg", ".jpg", ".png"))), key=lambda e: e.stat().st_mtime)
+            if len(shots) < 2: continue
+            shutil.copyfile(shots[-2].path, job.picture + ".tmp"); os.replace(job.picture + ".tmp", job.picture)   # the last one may still be drawing
+            job.save(preview=job.picture)
+        except OSError: pass
+
+
+def pipe(stream):
+    """What the command writes to. On a terminal it gets a terminal, so colours and progress bars stay as they are."""
+    if not stream.isatty(): r, w = os.pipe(); return r, w
+    import fcntl, pty, termios
+    r, w = pty.openpty(); a = termios.tcgetattr(w); a[1] &= ~termios.OPOST; termios.tcsetattr(w, termios.TCSANOW, a)
+    def size(*_):
+        try: fcntl.ioctl(w, termios.TIOCSWINSZ, fcntl.ioctl(stream.fileno(), termios.TIOCGWINSZ, b"\0" * 8))
+        except (OSError, ValueError): pass
+    size()
+    return r, w
+
+
+def through(fd, out, reader):
+    while True:
+        try: data = os.read(fd, 65536)
+        except OSError: break                                                           # a terminal closes this way
+        if not data: break
+        view = memoryview(data)
+        try:
+            while view: view = view[os.write(out, view):]
+        except OSError: pass
+        try: reader.feed(data)
+        except Exception: pass
+    os.close(fd)
+
+
+def main(argv):
+    opt = {"tool": None, "label": None, "out": None, "peek": True}
+    if argv[:1] in (["-h"], ["--help"]): print(__doc__.strip()); return 0
+    while argv and argv[0] != "--":
+        a = argv.pop(0)
+        if a == "--no-peek": opt["peek"] = False
+        elif a in ("--tool", "--label", "--out") and argv: opt[a[2:]] = argv.pop(0)
+        else: print(f"live-job: unknown {a}. See live-job --help", file=sys.stderr); return 2
+    cmd = argv[1:]
+    if not cmd: print("live-job: nothing to run. See live-job --help", file=sys.stderr); return 2
+    if os.environ.get("LIVE_JOB"): os.execvp(cmd[0], cmd)                               # already inside a watched job
+    base = os.path.basename(cmd[0])
+    tool = opt["tool"] or ("remotion" if "remotion" in cmd[:3] else base)
+    out = opt["out"] or (cmd[-1] if base == "ffmpeg" and not cmd[-1].startswith("-") else None)
+    if out: out = os.path.abspath(os.path.expanduser(out))
+    job = Job(tool, (opt["label"] or (os.path.basename(out) if out else base))[:120], out)
+    prune(); run = peek(cmd, job.picture) if opt["peek"] else cmd
+    job.save(); reader = Reader(job, cmd); pairs = [(pipe(sys.stdout), 1), (pipe(sys.stderr), 2)]
+    try: child = subprocess.Popen(run, stdout=pairs[0][0][1], stderr=pairs[1][0][1], env=dict(os.environ, LIVE_JOB=job.id))
+    except OSError as e:
+        job.save(state="failed", note=str(e)[:200]); print(f"live-job: {cmd[0]}: {e.strerror}", file=sys.stderr); return 127 if e.errno == 2 else 126
+    signal.signal(signal.SIGINT, lambda *_: None)                                       # Ctrl+C reaches the command itself; it decides
+    for s in (signal.SIGTERM, signal.SIGHUP): signal.signal(s, lambda n, _: child.send_signal(n))
+    for (_, w), _o in pairs: os.close(w)
+    threads = [threading.Thread(target=through, args=(r, o, Reader(job, cmd) if o == 1 else reader), daemon=True) for (r, _), o in pairs]
+    for t in threads: t.start()
+    stop = threading.Event()
+    if tool == "remotion": threading.Thread(target=remotion_frames, args=(job, stop), daemon=True).start()
+    def beat():
+        while not stop.wait(.3):
+            if not job.d["preview"] and os.path.exists(job.picture): job.save(preview=job.picture)
+            elif time.time() - job.wrote > 5: job.save()
+    threading.Thread(target=beat, daemon=True).start()
+    code = child.wait(); stop.set()
+    for t in threads: t.join(3)                                                        # a helper the command left behind may keep the pipe open
+    end = {"state": "done" if code == 0 else "failed"}
+    if code == 0:
+        end["progress"] = 1
+        if out and out.lower().endswith(PICTURE) and os.path.isfile(out): end["preview"] = out
+        elif os.path.exists(job.picture): end["preview"] = job.picture
+    else: end["note"] = (f"Stopped by signal {-code}" if code < 0 else reader.last or f"Exit code {code}")[:200]
+    job.save(**end)
+    if code < 0:
+        signal.signal(-code, signal.SIG_DFL) if -code not in (signal.SIGKILL, signal.SIGSTOP) else None
+        os.kill(os.getpid(), -code); time.sleep(1)
+    return code
+
+
+if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

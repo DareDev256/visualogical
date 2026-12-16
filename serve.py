@@ -1,6 +1,6 @@
 """Local only: 127.0.0.1, serves only files the scan listed, makes thumbnails on demand, opens project folders."""
 import http.server, json, mimetypes, os, re, secrets, shutil, stat, subprocess, sys, tempfile, threading, time, urllib.parse
-import collect, resume, drive
+import collect, resume, drive, jobs
 HERE = os.path.dirname(os.path.abspath(__file__)); CACHE = os.path.expanduser(os.environ.get("WORK_CACHE", "~/Library/Caches/work-timeline"))
 PORT = int(os.environ.get("PORT", 47831)); TOKEN = secrets.token_urlsafe(24); SLOTS = threading.Semaphore(3); LOCK = threading.Lock()
 STATE = {"data": None, "paths": {}, "pages": {}, "at": 0, "busy": False, "full": 0}
@@ -59,7 +59,7 @@ def kick():
 def work_file(path, top=None):
     """Resolve in-root links, then open each component without following any replacement links."""
     real = os.path.realpath(path)
-    on_drive = top is None and (drive.allowed(real) or bool(plugin and plugin.allowed(real)))
+    on_drive = top is None and (drive.allowed(real) or jobs.allowed(real) or bool(plugin and plugin.allowed(real)))
     base = next((r for r in [collect.ROOT] + collect.extra_roots() if collect.beneath(real, r)), None)  # roots.txt folders are scanned, so they are served too
     if not on_drive and not base:
         raise FileNotFoundError(path)
@@ -84,10 +84,12 @@ def work_file(path, top=None):
     except BaseException:
         f.close()
         raise
-def known(i): return STATE["paths"].get(i) or drive.STATE["paths"].get(i) or (plugin.known(i) if plugin else None)
-def thumb(i, src):
+JOB_FILE = re.compile(r"/[a-z]/(job|shot)-")                 # what is being made: never on film, never on the phone
+def known(i): return STATE["paths"].get(i) or drive.STATE["paths"].get(i) or jobs.known(i) or (plugin.known(i) if plugin else None)
+def thumb(i, src, px=420):
+    """One small JPEG per file, longest side px. 800 is for Renders, where a tall or wide picture is cropped to fill its tile."""
     with work_file(src) as f:
-        st = os.fstat(f.fileno()); out = os.path.join(CACHE, f"{i}-{st.st_dev}-{st.st_ino}-{st.st_mtime_ns}-{st.st_size}.jpg")
+        st = os.fstat(f.fileno()); out = os.path.join(CACHE, f"{i}-{st.st_dev}-{st.st_ino}-{st.st_mtime_ns}-{st.st_size}{'' if px == 420 else '-m'}.jpg")
         if not os.path.exists(out):
             with SLOTS, tempfile.TemporaryDirectory(dir=CACHE) as tmpdir:
                 tmp = os.path.join(tmpdir, "thumb.jpg"); fds = ()
@@ -98,14 +100,14 @@ def thumb(i, src):
                     # Quick Look draws page one; sips turns it into the same small JPEG as everything else.
                     pdf = os.path.join(tmpdir, "source.pdf")
                     with open(pdf, "wb") as copy: shutil.copyfileobj(f, copy)
-                    ql = subprocess.run(["qlmanage", "-t", "-s", "560", "-o", tmpdir, pdf], capture_output=True, timeout=40)
+                    ql = subprocess.run(["qlmanage", "-t", "-s", str(max(560, px)), "-o", tmpdir, pdf], capture_output=True, timeout=40)
                     png = pdf + ".png"
-                    cmd = ["sips", "-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", "420", png, "--out", tmp] if os.path.isfile(png) else ["false"]
+                    cmd = ["sips", "-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", str(px), png, "--out", tmp] if os.path.isfile(png) else ["false"]
                 else:
                     # sips needs a named image. Copy from the open file, never from its original path.
                     image = os.path.join(tmpdir, "source" + os.path.splitext(src)[1])
                     with open(image, "wb") as copy: shutil.copyfileobj(f, copy)
-                    cmd = ["sips", "-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", "420", image, "--out", tmp]
+                    cmd = ["sips", "-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", str(px), image, "--out", tmp]
                 code = drive.run_tracked(cmd, 40, fds) if drive.allowed(src) else subprocess.run(cmd, capture_output=True, timeout=40, pass_fds=fds).returncode
                 if code == 0 and os.path.isfile(tmp) and os.path.getsize(tmp): os.replace(tmp, out)
         return out if os.path.exists(out) else None
@@ -127,7 +129,7 @@ class H(http.server.BaseHTTPRequestHandler):
         return self.headers.get("Host", "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost") and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
     def hidden_in_film(self, path):
         """The film-safe server never answers anything about drives, usage, agents, opening or copying."""
-        return collect.ONLY and (path in ("/volumes.json", "/drive.json", "/drive/status", "/token", "/open", "/openin", "/copy", "/resume", "/launch") or path.startswith("/drive/") or bool(plugin and plugin.hidden(path)))
+        return collect.ONLY and (path == "/jobs.json" or JOB_FILE.match(path) or path in ("/volumes.json", "/drive.json", "/drive/status", "/token", "/open", "/openin", "/copy", "/resume", "/launch") or path.startswith("/drive/") or bool(plugin and plugin.hidden(path)))
     def send(self, code, body=b"", ctype="text/plain", extra=()):
         self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.send_header("X-Content-Type-Options", "nosniff"); self.send_header("X-Frame-Options", "SAMEORIGIN")
         for k, v in extra: self.send_header(k, v)
@@ -167,6 +169,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 if "open=1" in self.path and time.time() - STATE["at"] > 60: threading.Timer(1, kick).start()  # after the window has landed, never during
                 d = json.dumps({"at": STATE.get("stamp", 0), "busy": STATE["busy"]}).encode()
                 return self.send(200, d, "application/json", [("Cache-Control", "no-store")])
+            if path == "/jobs.json": return self.send(200, json.dumps(jobs.now()).encode(), "application/json", [("Cache-Control", "no-store")])
             if path == "/token": return self.send(200, TOKEN.encode(), "text/plain", [("Cache-Control", "no-store")])
             if path == "/volumes.json": return self.send(200, json.dumps(drive.volumes()).encode(), "application/json", [("Cache-Control", "no-store")])
             if path == "/drive/status":
@@ -179,14 +182,14 @@ class H(http.server.BaseHTTPRequestHandler):
                 if not STATE["data"]: kick(); return self.send(503)
                 if time.time() - STATE["at"] > 300: kick()
                 return self.send(200, STATE["data"], "application/json", [("Cache-Control", "no-store")])
-            if parts[1] in ("t", "s", "f") and len(parts) == 3:
+            if parts[1] in ("t", "s", "m", "f") and len(parts) == 3:
                 src = known(parts[2])
                 if not src: return self.send(404)
                 if parts[1] == "f":
                     try: f = work_file(src)
                     except OSError: return self.send(404)
                     with f: return self.stream(f, src)
-                try: out = (small if parts[1] == "s" else thumb)(parts[2], src)
+                try: out = small(parts[2], src) if parts[1] == "s" else thumb(parts[2], src, 800 if parts[1] == "m" else 420)
                 except (OSError, subprocess.TimeoutExpired): return self.send(404)
                 return self.file(out, [("Cache-Control", "max-age=86400")]) if out else self.send(404)
             if parts[1] == "p" and len(parts) >= 4:
@@ -254,7 +257,7 @@ class HR(H):
         ip = self.client_address[0]; ok, at = self.seen.get(ip, (False, 0))
         if time.time() - at > 60: ok = bool(self.owner) and user_of(ip) == self.owner; self.seen[ip] = (ok, time.time())
         return ok
-    def hidden_in_film(self, path): return path in ("/token", "/open", "/openin", "/copy", "/resume", "/launch", "/days", "/volumes.json", "/drive.json", "/drive/status") or path.startswith("/drive/") or bool(plugin and plugin.hidden(path, remote=True))
+    def hidden_in_film(self, path): return path == "/jobs.json" or bool(JOB_FILE.match(path)) or path in ("/token", "/open", "/openin", "/copy", "/resume", "/launch", "/days", "/volumes.json", "/drive.json", "/drive/status") or path.startswith("/drive/") or bool(plugin and plugin.hidden(path, remote=True))
     def do_POST(self): self.send(403)
     def do_GET(self):
         if self.local() and urllib.parse.urlsplit(self.path).path == "/data.json":
