@@ -43,6 +43,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate
     var follow: Timer?
     var statusItem: NSStatusItem?
     var current = address
+    var lastPress: NSEvent?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let screen = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
@@ -81,6 +82,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate
         web.navigationDelegate = self
         web.underPageBackgroundColor = .black
         card.addSubview(web)
+        NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in if e.window === self?.panel { self?.lastPress = e }; return e }
         load()
         if let out = snapshot {
             panel.setFrameOrigin(NSPoint(x: -30000, y: -30000))
@@ -291,7 +293,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate
             ask.prompt = "Show this folder"
             ask.level = .floating
             if ask.runModal() == .OK, let url = ask.url { openDrive(url.path) }
-        case "drag": if let event = NSApp.currentEvent { panel.performDrag(with: event) }
+        // The page's message lands after the click, so the current event is often not it: use the saved press.
+        case "drag": if let event = lastPress, NSEvent.pressedMouseButtons & 1 == 1 { panel.performDrag(with: event) }
         default: break
         }
     }
