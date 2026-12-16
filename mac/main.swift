@@ -7,6 +7,7 @@ import Carbon
 
 // Messages between copies of the app are named after the bundle id, which lives in mac/build.sh.
 let toggleName = Notification.Name((Bundle.main.bundleIdentifier ?? "visualogical") + ".toggle")
+func setting(_ key: String) -> String? { Bundle.main.object(forInfoDictionaryKey: key) as? String }   // written by mac/build.sh
 let arguments = Array(CommandLine.arguments.dropFirst())
 let address = arguments.first { $0.hasPrefix("http://127.0.0.1") } ?? "http://127.0.0.1:47831/"
 let snapshot = arguments.firstIndex(of: "--snapshot").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
@@ -16,7 +17,7 @@ if arguments.contains("--preview") {
     exit(0)
 }
 
-if snapshot == nil {
+if snapshot == nil, benchOut == nil {
     let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
         .filter { $0.processIdentifier != getpid() }
     if !others.isEmpty {
@@ -29,7 +30,7 @@ if snapshot == nil {
 final class Panel: NSPanel {
     override var canBecomeKey: Bool { true }
     // macOS pulls titled windows back onto the screen; the picture test must stay off it.
-    override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { snapshot == nil ? super.constrainFrameRect(rect, to: screen) : rect }
+    override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { snapshot == nil && benchOut == nil ? super.constrainFrameRect(rect, to: screen) : rect }
 }
 
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
@@ -44,6 +45,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate
     var statusItem: NSStatusItem?
     var current = address
     var lastPress: NSEvent?
+    var bench: Bench?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let screen = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
@@ -84,6 +86,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate
         card.addSubview(web)
         NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in if e.window === self?.panel { self?.lastPress = e }; return e }
         load()
+        if benchOut != nil {
+            Bench.hideWindow(panel, web)
+            show(activate: false)
+            if benchOut == "hold" { listen(); return }   // stay, hidden, to time the key
+            bench = Bench(self); bench?.start()
+            return
+        }
         if let out = snapshot {
             panel.setFrameOrigin(NSPoint(x: -30000, y: -30000))
             panel.alphaValue = 0
@@ -104,14 +113,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate
             }
             return
         }
-        DistributedNotificationCenter.default().addObserver(forName: toggleName, object: nil, queue: .main) { note in
-            if note.object as? String == "preview" { self.showing ? self.hide() : self.show(activate: false) }
-            else if let next = note.object as? String, next.hasPrefix("http://127.0.0.1"), next != self.current {
-                self.current = next
-                self.load()
-                self.show()
-            } else { self.showing ? self.hide() : self.show() }
-        }
+        DistributedNotificationCenter.default().addObserver(forName: toggleName, object: nil, queue: .main) { note in self.asked(note.object as? String) }
+        listen()
         // The first time Rex comes forward each day, Visualogical opens over it. A day starts at 5 am.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
             let came = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
@@ -148,7 +151,28 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate
         if !arguments.contains("--morning") { show(activate: !arguments.contains("--quiet")) }
     }
 
+    /// "" or the address already open: show or tuck. Another address of ours: open that.
+    func asked(_ what: String?) {
+        if what == "preview" { showing ? hide() : show(activate: false) }
+        else if let next = what, next.hasPrefix("http://127.0.0.1"), next != current, !(next == address.components(separatedBy: "?").first && !current.contains(":47832")) {
+            current = next
+            load()
+            show()
+        } else { showing ? hide() : show() }
+    }
+    /// mac/toggle.c talks to this, so a key in another app reaches the window without starting anything.
+    func listen() {
+        var context = CFMessagePortContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
+        guard let port = CFMessagePortCreateLocal(nil, ((Bundle.main.bundleIdentifier ?? "visualogical") + ".port") as CFString, { _, _, data, info in
+            let text = data.flatMap { String(data: $0 as Data, encoding: .utf8) }
+            if let info = info { Unmanaged<App>.fromOpaque(info).takeUnretainedValue().asked(text?.isEmpty == false ? text : nil) }
+            return nil
+        }, &context, nil) else { return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), CFMessagePortCreateRunLoopSource(nil, port, 0), .commonModes)
+    }
+
     func watchRex(_ front: Bool) {
+        if orb == nil { return }   // the timing copy has no orb
         follow?.invalidate()
         follow = nil
         orb.place(front && !showing)
@@ -305,9 +329,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate
     }
 
     // The launcher starts the right server, then tells this window to load it.
-    // mac/build.sh writes the checkout's folder into Info.plist as VisualogicalHome.
     func relaunch(_ mode: String) {
-        guard let home = Bundle.main.object(forInfoDictionaryKey: "VisualogicalHome") as? String else { return }
+        guard let home = setting("VisualogicalHome") else { return }
         let run = Process()
         run.executableURL = URL(fileURLWithPath: home + "/timeline")
         run.arguments = [mode]
@@ -319,7 +342,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { hide(); return false }
     // The window comes back at the size and place it was left at, also after a restart.
-    func remember() { if snapshot == nil, showing { UserDefaults.standard.set(NSStringFromRect(panel.frame), forKey: "window.frame") } }
+    func remember() { if snapshot == nil, benchOut == nil, showing { UserDefaults.standard.set(NSStringFromRect(panel.frame), forKey: "window.frame") } }
     func windowDidMove(_ note: Notification) { remember() }
     func windowDidEndLiveResize(_ note: Notification) { remember() }
 
@@ -355,7 +378,7 @@ func submenu(_ title: String, _ items: [(String, Selector, String)]) {
     holder.submenu = list
     menu.addItem(holder)
 }
-submenu("Visualogical", [("Settings…", #selector(App.settings(_:)), ","), ("Minimise", #selector(App.shrink(_:)), "m"), ("Tuck Away", #selector(App.tuck(_:)), "w"), ("Quit", #selector(NSApplication.terminate(_:)), "q")])
+submenu("Visualogical", [("Settings…", #selector(App.settings(_:)), ","), ("Minimise", #selector(App.shrink(_:)), "m"), ("Tuck Away", #selector(App.tuck(_:)), "w"), ("Tuck Away ", #selector(App.tuck(_:)), "q"), ("Quit (the next opening is slower)", #selector(NSApplication.terminate(_:)), "Q")])
 submenu("Edit", [("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"), ("Cut", #selector(NSText.cut(_:)), "x"), ("Select All", #selector(NSText.selectAll(_:)), "a")])
 app.mainMenu = menu
 app.run()

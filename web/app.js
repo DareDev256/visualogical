@@ -1,6 +1,6 @@
 const $=s=>document.querySelector(s),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
 let DATA,D;const W=640,CW=300,CH=288,HEAD=104,calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
-world=$('#world'),cards=[];let filter='all',query='',mode='canvas';
+world=$('#world'),plane=el('div'),cards=[];world.append(plane);let filter='all',query='',mode='canvas';
 const WANT=new URLSearchParams(location.search).get('drive');const ro=()=>!!(DATA.showcase||DATA.remote);
 async function driveBoot(){{const l=OPEN();if(!l.includes(WANT)){l.push(WANT);localStorage.openFolders=JSON.stringify(l.slice(-6))}}let token=await (await fetch('/token')).text(),r=await fetch('/drive.json');
  if(!r.ok||(await r.clone().json()).drive.path!==WANT){await fetch('/drive/start',{method:'POST',headers:{'X-Token':token},body:JSON.stringify({id:WANT})});r=null}
@@ -22,45 +22,67 @@ function driveBar(){const bar=el('div','glass');bar.id='driveBar';document.body.
  bar.append(txt,stop,more);tabs();const paint=d=>{txt.textContent=label(d)+(d.state==='reading'?' (reading…)':d.state==='done'?'':' ('+d.state.replace('stopped: ','')+')');stop.hidden=d.state!=='reading';more.hidden=d.found<=shown+9};paint(DATA.drive);
  const t=setInterval(async()=>{if(document.visibilityState==='hidden')return;try{const r=await fetch('/drive/status');if(!r.ok)return;const d={...DATA.drive,...await r.json()};paint(d);if(d.state!=='reading')clearInterval(t)}catch{}},2500)}
 async function boot(){if(WANT)return driveBoot();for(;;){const r=await fetch('data.json');if(r.ok){DATA=await r.json();break}await new Promise(s=>setTimeout(s,700))}D=DATA.days;if(DATA.showcase)$('#drives')?.remove();$('#wait').hidden=true;main()}
-function media(f){const m=el('img');m.dataset.src='/t/'+f.i;m.decoding='async';m.draggable=false;m.onload=()=>m.classList.add('in');m.onerror=()=>m.replaceWith(el('div','nothumb',f.n));return m}
+const pic=(f,size)=>`/${size||'t'}/${f.i}`+(f.m?'?'+f.m:'');
+function media(f,size){const m=el('img');m.dataset.src=pic(f,size);m.decoding='async';m.draggable=false;m.onload=()=>m.classList.add('in');m.onerror=()=>m.replaceWith(el('div','nothumb',f.n));return m}
 const load=m=>{if(!m.getAttribute('src'))m.src=m.dataset.src};
+// In the scrolling views a picture is held only while it is near the view, so a long list costs no more than a short one.
+let eye=null;const lazy=m=>{eye||=new IntersectionObserver(es=>es.forEach(({target:m,isIntersecting})=>{if(isIntersecting)load(m);else if(m.getAttribute('src')){m.removeAttribute('src');m.classList.remove('in')}}),{root:$('#feed'),rootMargin:'1400px'});eye.observe(m)};
 function main(){
 document.body.classList.toggle('remote',!!DATA.remote);
-D.forEach((day,i)=>{const col=el('div','day');col.style.left=i*W+'px';const h=el('h2',null,day.label);h.append(el('small',null,`${day.date}, ${day.projects.length} projects`+(i===D.length-1?`, as of ${DATA.built}`:'')));col.append(h);
- day.projects.forEach((p,k)=>{const c=el('div','card'),x=(k%2)*CW,y=HEAD+Math.floor(k/2)*CH;c.style.left=x+'px';c.style.top=y+'px';
-  if(p.files.length){const deck=el('div','deck');p.files.slice(0,3).reverse().forEach(f=>{const l=el('div','leaf');l.append(media(f));deck.append(l)});if(p.files[0].v)deck.lastChild.append(el('span','badge','Video'));c.append(deck)}
-  else if(p.pages.some(g=>g.thumb)){const deck=el('div','deck');p.pages.filter(g=>g.thumb).slice(0,3).reverse().forEach(g=>{const l=el('div','leaf');l.append(media({i:g.thumb,n:g.n}));deck.append(l)});deck.lastChild.append(el('span','badge','Page'));c.append(deck)}
+lay();WW=D.length*W;document.body.classList.toggle('long',D.length>45);makeScrub();to.s=1;to.x=innerWidth-WW-20;to.y=TOP;try{const v=JSON.parse(localStorage['view.cam']||'null');if(v&&Number.isFinite(v.dx)&&Number.isFinite(v.y)&&Number.isFinite(v.s)){to.s=v.s;to.x=innerWidth-WW-20+v.dx;to.y=v.y}}catch{}clamp(to);jump();place();jump();fill();const first=localStorage['set.start'];const start=first&&first!=='last'?first:localStorage.mode;const Q=new URLSearchParams(location.search);if(Q.get('lens')==='renders'||DATA.remote&&!Q.get('lens')&&!WANT){const k=Q.get('kind');rk=['img','vid','pdf','page'].includes(k)?k:'all';setMode('renders')}else if(start&&start!=='canvas'&&document.querySelector(`#mode [data-m="${start}"]`))setMode(start);requestAnimationFrame(()=>arrive());EXT.ready?.();ink();$('#film').classList.toggle('lit',!!DATA.showcase)}
+/* A month is hundreds of cards and thousands of pictures. Each card is a record; its element exists only while it is near the view. */
+let cols=[];
+function lay(){cols=D.map((day,i)=>{const col=el('div','day');col.style.left=i*W+'px';const h=el('h2',null,day.label);h.append(el('small',null,`${day.date}, ${day.projects.length} projects`+(i===D.length-1?`, as of ${DATA.built}`:'')));col.append(h);
+ day.projects.forEach((p,k)=>cards.push({c:null,p,day,i,x:i*W+(k%2)*CW,y:HEAD+Math.floor(k/2)*CH,out:false}));return col});plane.append(...cols)}
+function make(k){const {p}=k,c=k.c=el('div','card');k.full=false;
+  const deck=(list,say)=>{const d=el('div','deck');list.slice(0,3).reverse().forEach(f=>{const l=el('div','leaf');l.append(media(f));d.append(l)});if(say)d.lastChild.append(el('span','badge',say));c.append(d)};
+  if(p.files.length)deck(p.files,p.files[0].v&&'Video');
+  else if(p.pages.some(g=>g.thumb))deck(p.pages.filter(g=>g.thumb).map(g=>({i:g.thumb,n:g.n})),'Page');
   else{c.dataset.big=p.commits?p.commits+(p.commits===1?' commit':' commits'):p.pages.length+(p.pages.length===1?' page':' pages');const n=el('div','notes');p.log.slice(0,4).forEach(s=>n.append(el('p',null,s)));c.append(n)}
   c.append(el('h3',null,p.name),el('div','meta',[p.total&&`${p.total} files`,p.commits&&`${p.commits} commits`,p.pages.length&&`${p.pages.length} pages`].filter(Boolean).join(', ')));
-  c.dataset.name=p.name;col.append(c);cards.push({c,p,day,i,x:i*W+x,y})});world.append(col)});
-WW=D.length*W;document.body.classList.toggle('long',D.length>45);makeScrub();to.s=1;to.x=innerWidth-WW-20;to.y=90;try{const v=JSON.parse(localStorage['view.cam']||'null');if(v&&Number.isFinite(v.dx)&&Number.isFinite(v.y)&&Number.isFinite(v.s)){to.s=v.s;to.x=innerWidth-WW-20+v.dx;to.y=v.y}}catch{}clamp(to);jump();see();apply();const first=localStorage['set.start'];const start=first&&first!=='last'?first:localStorage.mode;const Q=new URLSearchParams(location.search);if(Q.get('lens')==='renders'||DATA.remote&&!Q.get('lens')&&!WANT){const k=Q.get('kind');rk=['img','vid','pdf','page'].includes(k)?k:'all';setMode('renders')}else if(start&&start!=='canvas')setMode(start);requestAnimationFrame(()=>arrive());ink();$('#film').classList.toggle('lit',!!DATA.showcase)}
-let WW=0;const heightOf=i=>HEAD+Math.ceil(D[i].projects.length/2)*CH;
+  c.dataset.name=p.name;return c}
+function mount(k){if(!k.c)make(k);k.c.style.left=k.x-k.i*W+'px';k.c.style.top=k.y+'px';if(!k.c.isConnected)cols[k.i].append(k.c);dress(k)}
+/* Zoomed far out a card is a thumbnail: one small picture. Closer, the whole deck at full thumbnail size. */
+function dress(k){if(k.full)return;const ms=k.c.querySelectorAll('.leaf img');if(cam.s<.3){const m=ms[ms.length-1];if(m&&!m.getAttribute('src'))m.src=m.dataset.src.replace('/t/','/s/')}else{k.full=true;ms.forEach(m=>{if(m.getAttribute('src')!==m.dataset.src)m.src=m.dataset.src})}}
+const TOP=EXT.top||90;let WW=0;const heightOf=i=>HEAD+Math.ceil(D[i].projects.length/2)*CH;
 /* camera: one critically damped spring, always from the live value, so any input can take over mid-flight */
-const cam={x:0,y:90,s:1},to={...cam},vel={x:0,y:0,s:0};let last=0,running=false;
+const cam={x:0,y:TOP,s:1},to={...cam},vel={x:0,y:0,s:0};let last=0,running=false,pace=.38;
 const dayAt=()=>cam.x<=edge(cam.s)+8?D.length-1:Math.max(0,Math.min(D.length-1,Math.floor(((innerWidth/2-cam.x)/cam.s)/W)));
 const edge=s=>Math.min(24,innerWidth-24-(WW-40)*s);
-function clamp(t){const m=innerWidth/2;t.x=Math.min(24,Math.max(edge(t.s),t.x));const i=Math.max(0,Math.min(D.length-1,Math.floor(((m-t.x)/t.s)/W)));t.y=Math.min(90,Math.max(Math.min(90,innerHeight-190-heightOf(i)*t.s),t.y))}
+function clamp(t){const m=innerWidth/2;t.x=Math.min(24,Math.max(edge(t.s),t.x));const i=Math.max(0,Math.min(D.length-1,Math.floor(((m-t.x)/t.s)/W)));t.y=Math.min(TOP,Math.max(Math.min(TOP,innerHeight-190-heightOf(i)*t.s),t.y))}
 function kick(){if(!running){running=true;last=performance.now();requestAnimationFrame(step)}}
-function step(now){const dt=Math.min(.032,(now-last)/1000);last=now;const w=2*Math.PI/.38;let moving=false;
+function step(now){const dt=Math.min(.032,(now-last)/1000);last=now;const w=2*Math.PI/pace;let moving=false;
  for(const k of ['x','y','s']){if(calm){cam[k]=to[k];continue}const d=cam[k]-to[k];vel[k]+=(-w*w*d-2*w*vel[k])*dt;cam[k]+=vel[k]*dt;const eps=k==='s'?.0005:.3;if(Math.abs(d)>eps||Math.abs(vel[k])>eps*10)moving=true;else{cam[k]=to[k];vel[k]=0}}
- paint();if(moving)requestAnimationFrame(step);else running=false}
-let cull=0;
-function paint(){world.style.transform=`translate3d(${cam.x}px,${cam.y}px,0) scale(${cam.s})`;document.body.classList.toggle('far',cam.s<.5);
- const n=dayAt();ticks.forEach((t,i)=>t.classList.toggle('on',i===n));if(!cull)cull=setTimeout(()=>{cull=0;see()},90)}
-function see(){const pad=400;for(const {c,x,y} of cards){const sx=x*cam.s+cam.x,sy=y*cam.s+cam.y,sz=300*cam.s,on=sx<innerWidth+pad&&sx+sz>-pad&&sy<innerHeight+pad&&sy+sz>-pad;c.classList.toggle('off',!on);if(on){const ms=c.querySelectorAll('img');(cam.s<.5?[...ms].slice(-1):ms).forEach(load)}}}
+ paint();if(moving)requestAnimationFrame(step);else{running=false;pace=.38}}
+let lit=-1,wasFar=null,base=1;
+/* The browser paints this layer at its laid-out size. Zoomed out that was the whole month at full size, 700 MB of it,
+   so the layer is laid out at the nearest half, quarter or full size and only the rest of the zoom is a transform. */
+const baseFor=s=>{const want=s>=.5?1:s>=.25?.5:.25;return want>base?(s>=want*1.04||want===base?want:base):want<base?(s<base*.5*.96?want:base):base};
+const mark=n=>{if(n!==lit){ticks[lit]?.classList.remove('on');ticks[n]?.classList.add('on');lit=n}};
+function paint(){const b=baseFor(cam.s);if(b!==base)plane.style.zoom=base=b;world.style.transform=`translate3d(${cam.x}px,${cam.y}px,0) scale(${cam.s/b})`;const far=cam.s<.5;if(far!==wasFar)document.body.classList.toggle('far',wasFar=far);
+ const n=dayAt();mark(n);see()}
+/* Every frame: which cards are near the view. A few are added per frame, nearest first, so a fast flick never waits on them; far ones go, and their pictures with them. */
+let more=0;
+function see(budget=8){const w=innerWidth,h=innerHeight,s=cam.s,sz=300*s,want=[],near=w*(s<.5?1.2:.6),gone=s<.5?w*3:w;  // zoomed out the pictures are tiny: keep them, coming and going costs more
+ for(const k of cards){const sx=k.x*s+cam.x,sy=k.y*s+cam.y,dx=sx>w?sx-w:sx+sz<0?-sx-sz:0,dy=sy>h?sy-h:sy+sz<0?-sy-sz:0,far=Math.max(dx,dy);
+  if(k.c&&k.c.isConnected){if(k.out||far>gone){k.c.remove();k.c=null}else if(!k.full&&s>=.3&&far<300)want.push([far-1,k])}
+  else if(!k.out&&far<near)want.push([far,k])}
+ if(!want.length)return;want.sort((a,b)=>a[0]-b[0]);for(const [,k] of want.slice(0,budget))mount(k);
+ if(want.length>budget&&!more)more=requestAnimationFrame(()=>{more=0;see()})}
+const fill=()=>see(1e4);
 function jump(){Object.assign(cam,to);vel.x=vel.y=vel.s=0;paint()}
 function fly(t){Object.assign(to,t);clamp(to);kick()}
-function goDay(i,s=Math.max(to.s,.8)){fly({s,x:innerWidth/2-(i*W+300-12)*s,y:90})}
+function goDay(i,s=Math.max(to.s,.8)){fly({s,x:innerWidth/2-(i*W+300-12)*s,y:TOP})}
 function zoomAt(px,py,s,instant){s=Math.max(.14,Math.min(1.8,s));const k=s/to.s;Object.assign(to,{x:px-(px-to.x)*k,y:py-(py-to.y)*k,s});clamp(to);instant?jump():kick()}
 /* scrubber */
 const bar=$('#scrub');let ticks=[];
-function makeScrub(){const count=D.map(d=>d.projects.reduce((a,p)=>a+p.total+p.commits,0)),max=Math.max(1,...count);
+function makeScrub(){bar.textContent='';lit=-1;const count=D.map(d=>d.projects.reduce((a,p)=>a+p.total+p.commits,0)),max=Math.max(1,...count);
 ticks=D.map((d,i)=>{const t=el('div','tick'),many=D.length>16,[mon,num]=d.date.split(' '),name=el('span','tname',D.length>45?(i===D.length-1?'Today':num==='1'?mon:''):!many?(i>=D.length-2?d.label:d.date):i===D.length-1?'Today':i===0||num==='1'?mon:num),film=el('div','tfilm'),act=el('div','tact'),lane=el('i');
- d.projects.flatMap(p=>p.files).slice(0,many?1:3).forEach(f=>{const m=media(f);load(m);film.append(m)});
+ d.projects.flatMap(p=>p.files).slice(0,many?1:3).forEach(f=>{const m=media(f,'s');load(m);film.append(m)});
  lane.style.height=Math.max(2,15*Math.sqrt(count[i]/max))+'px';act.append(lane);
  if(d.projects.some(p=>p.pages.length))t.append(el('b','tmark'));
  t.title=d.date+', '+count[i]+' things made';t.append(name,film,act);bar.append(t);return t})}
-let scrubbing=false;const scrub=e=>{const r=bar.getBoundingClientRect(),u=Math.max(0,Math.min(.999,(e.clientX-r.left)/r.width))*D.length;if(mode==='renders'){const n=Math.floor(u);ticks.forEach((t,i)=>t.classList.toggle('on',i===n));for(let k=n;k>=0;k--){const s=document.querySelector(`#feed [data-d="${k}"]`);if(s){s.scrollIntoView({block:'start'});break}}return}if(mode!=='canvas'){const n=Math.floor(u),days=document.querySelectorAll('#feed .fday');ticks.forEach((t,i)=>t.classList.toggle('on',i===n));if(mode==='day'){if(dayPick!==n){dayPick=n;feed()}}else days[mode==='wall'?n:D.length-1-n]?.scrollIntoView({block:'nearest',inline:'center'});return}fly({x:innerWidth/2-Math.max(300,Math.min(WW-340,u*W))*to.s,y:90})};
+let scrubbing=false;const scrub=e=>{const r=bar.getBoundingClientRect(),u=Math.max(0,Math.min(.999,(e.clientX-r.left)/r.width))*D.length;if(mode==='renders'){const n=Math.floor(u);mark(n);for(let k=n;k>=0;k--){const s=document.querySelector(`#feed [data-d="${k}"]`);if(s){s.scrollIntoView({block:'start'});break}}return}if(mode!=='canvas'){const n=Math.floor(u),days=document.querySelectorAll('#feed .fday');mark(n);if(mode==='day'){if(dayPick!==n){dayPick=n;feed()}}else days[mode==='wall'?n:D.length-1-n]?.scrollIntoView({block:'nearest',inline:'center'});return}fly({x:innerWidth/2-Math.max(300,Math.min(WW-340,u*W))*to.s,y:TOP})};
 bar.onpointerdown=e=>{e.stopPropagation();if(!D)return;scrubbing=true;bar.setPointerCapture(e.pointerId);scrub(e)};bar.onpointermove=e=>scrubbing&&scrub(e);
 bar.onpointerup=bar.onpointercancel=()=>{if(scrubbing){scrubbing=false;if(mode==='canvas')goDay(Math.max(0,Math.min(D.length-1,Math.floor(((innerWidth/2-to.x)/to.s)/W))),to.s)}};
 /* drag, flick, pinch */
@@ -73,13 +95,13 @@ addEventListener('wheel',e=>{if(open())return;e.preventDefault();if(e.ctrlKey||e
 addEventListener('dblclick',e=>{if(!open()&&!e.target.closest('.card,.glass'))zoomAt(e.clientX,e.clientY,to.s<.7?1:.3)});
 /* a stack spreads from where it sits, and folds back to the same place */
 let current=null,shownFiles=[],at=0,origin=null;
-const originRect=()=>(mode!=='canvas'&&origin?.isConnected?origin:current.c.querySelector('.deck')||current.c).getBoundingClientRect();
+const originRect=()=>{if(mode!=='canvas'&&origin?.isConnected)return origin.getBoundingClientRect();if(!current.c||!current.c.isConnected)mount(current);return (current.c.querySelector('.deck')||current.c).getBoundingClientRect()};
 const flip=(n,from,reverse)=>{const r=n.getBoundingClientRect();if(!r.width||calm)return null;const k=[{transform:`translate(${from.left-r.left}px,${from.top-r.top}px) scale(${from.width/r.width},${from.height/r.height})`,transformOrigin:'0 0'},{transform:'none',transformOrigin:'0 0'}];return n.animate(reverse?k.reverse():k,{duration:reverse?260:420,easing:'cubic-bezier(.22,1,.36,1)',fill:'both'})};
 const kind=f=>filter==='vid'?f.v:filter==='img'?!f.v:filter!=='page';
 function pill(text,fn,cls){const b=el('button','pill'+(cls?' '+cls:''),text);b.onclick=e=>{e.stopPropagation();fn()};return b}
 const openId=id=>fetch('/open',{method:'POST',headers:{'X-Token':DATA.token},body:JSON.stringify({id})});
 function tile(f,i){const t=el('div','tile'),m=media(f);t.title=`${f.n}, ${f.t}`;load(m);t.append(m);if(f.v){t.append(el('span','badge','Video'));let v;t.onpointerenter=()=>{if(f.np&&!f.pv)return;v=el('video','in');v.src='/f/'+(f.pv||f.i);v.muted=v.loop=v.autoplay=true;t.insertBefore(v,t.lastChild)};t.onpointerleave=()=>{if(v){v.removeAttribute('src');v.load();v.remove();v=null}}}t.onclick=e=>{e.stopPropagation();look(i,t)};return t}
-function spread(k){current=k;const {p,day,c}=k,info=DATA.info[p.name],sheet=$('#sheet'),panel=sheet.querySelector('.panel');panel.textContent='';panel.scrollTop=0;
+function spread(k){current=k;const {p,day}=k,info=DATA.info[p.name],sheet=$('#sheet'),panel=sheet.querySelector('.panel');panel.textContent='';panel.scrollTop=0;
  panel.append(el('h2',null,p.name),el('div','meta',`${day.label}, ${day.date}. ${p.total} files`+(p.total>p.files.length?`, newest ${p.files.length} shown`:'')));
  if(info.summary)panel.append(el('p','sum',info.summary));
  const acts=el('div','acts');if(!ro()){const r=pill('Resume in Claude',async()=>{r.textContent='Opening…';const ok=(await fetch('/resume',{method:'POST',headers:{'X-Token':DATA.token},body:JSON.stringify({id:info.dir})})).ok;r.textContent=ok?'Opened in Rex':'Rex did not answer';if(ok){fold();shell?.postMessage('min')}},'main');const x=pill('Open in Rex',async()=>{x.textContent='Opening…';const ok=(await fetch('/openin',{method:'POST',headers:{'X-Token':DATA.token},body:JSON.stringify({id:info.dir,how:'rex'})})).ok;x.textContent=ok?'Opened in Rex':'Rex did not answer';if(ok){fold();shell?.postMessage('min')}});
@@ -90,7 +112,7 @@ function spread(k){current=k;const {p,day,c}=k,info=DATA.info[p.name],sheet=$('#
  panel.append(grid);sheet.hidden=false;const from=originRect();requestAnimationFrame(()=>{sheet.classList.add('shown');[...grid.children].slice(0,18).forEach(t=>flip(t,from))})}
 function pageCard(g){const a=el('a','pagecard');a.href=`/p/${g.i}/page.html`;a.target='_blank';if(g.thumb){const m=media({i:g.thumb,n:g.n});load(m);a.append(m)}a.append(el('span',null,g.n));return a}
 /* glide to a linked project: pull back, travel, push in, open */
-function travel(name){const here=current.i,k=cards.filter(c=>c.p.name===name).sort((a,b)=>Math.abs(a.i-here)-Math.abs(b.i-here))[0];if(!k)return;if(mode!=='canvas'){current=k;spread(k);return}fold();k.c.classList.remove('off');
+function travel(name){const here=current.i,k=cards.filter(c=>c.p.name===name).sort((a,b)=>Math.abs(a.i-here)-Math.abs(b.i-here))[0];if(!k)return;if(mode!=='canvas'){current=k;spread(k);return}fold();mount(k);
  const at=s=>({s,x:innerWidth/2-(k.x+144)*s,y:innerHeight/2-(k.y+138)*s});setTimeout(()=>fly(at(.45)),200);setTimeout(()=>fly(at(1)),650);setTimeout(()=>spread(k),1200)}
 function fold(){const sheet=$('#sheet'),from=originRect();sheet.classList.remove('shown');[...sheet.querySelectorAll('.tile')].slice(0,24).forEach(t=>flip(t,from,true));setTimeout(()=>{if(!sheet.classList.contains('shown'))sheet.hidden=true},calm?0:270)}
 $('#sheet').onclick=e=>{if(!e.target.closest('.tile,.pill,.pagecard,ul,h2,p'))fold()};
@@ -102,27 +124,37 @@ function look(i,from){if(from)lookFrom=from;at=(i+shownFiles.length)%shownFiles.
 function shut(){const box=$('#look'),m=box.querySelector('img,video');box.classList.remove('shown');if(m&&lookFrom?.isConnected)flip(m,lookFrom.getBoundingClientRect(),true);setTimeout(()=>{box.hidden=true;box.querySelector('figure').textContent=''},calm?0:260)}
 $('#look').onclick=e=>{if(!e.target.closest('img,video,iframe,.pill'))shut()};
 /* compact scroll view: native scrolling, newest first */
-function feed(){if(!D)return;const F=$('#feed');F.textContent='';F.className='v-'+mode;if(VIEWS[mode])return VIEWS[mode](F);[...D].reverse().forEach((day,r)=>{const s=el('section','fday');s.append(el('h2',null,`${day.label}, ${day.date}`));
+function feed(){if(!D)return;const F=$('#feed');eye?.disconnect();eye=null;F.textContent='';F.className='v-'+mode;if(VIEWS[mode])return VIEWS[mode](F);[...D].reverse().forEach((day,r)=>{const s=el('section','fday');s.append(el('h2',null,`${day.label}, ${day.date}`));
  day.projects.forEach(p=>{if(!p.name.toLowerCase().includes(query))return;if(filter==='page'){if(!p.pages.length)return;const row=el('div','pages');p.pages.forEach(g=>row.append(pageCard(g)));s.append(el('h3',null,p.name),row);return}if(!p.files.length)return;const files=p.files.filter(kind);if(!files.length)return;const k=cards.find(c=>c.p===p);const h=el('h3',null,p.name);h.append(el('span','meta',` ${p.total} files`));h.onclick=()=>{origin=h;current=k;spread(k)};
-  const g=el('div','mini');files.slice(0,24).forEach((f,i)=>{const t=el('div','tile'),m=media(f);m.loading='lazy';m.src=m.dataset.src;t.append(m);if(f.v)t.append(el('span','badge','Video'));t.title=f.n;t.onclick=()=>{shownFiles=files;look(i,t)};g.append(t)});s.append(h,g)});F.append(s)})}
+  const g=el('div','mini');files.slice(0,24).forEach((f,i)=>{const t=el('div','tile'),m=media(f);lazy(m);t.append(m);if(f.v)t.append(el('span','badge','Video'));t.title=f.n;t.onclick=()=>{shownFiles=files;look(i,t)};g.append(t)});s.append(h,g)});F.append(s)})}
 function ink(){const b=$('#mode .on');if(b)$('#ink').style.transform=`translateX(${b.offsetLeft}px)`}
-function setMode(m){mode=m;document.body.classList.toggle('lens',m==='renders');[...$('#mode').querySelectorAll('button')].forEach(x=>x.classList.toggle('on',x.dataset.m===m));ink();$('#feed').hidden=m==='canvas';world.hidden=m!=='canvas';localStorage.mode=m;if(!D)return;if(m!=='canvas')feed();else{paint();see()}}
+function setMode(m){mode=m;document.body.classList.toggle('lens',m==='renders');[...$('#mode').querySelectorAll('button')].forEach(x=>x.classList.toggle('on',x.dataset.m===m));ink();$('#feed').hidden=m==='canvas';world.hidden=m!=='canvas';localStorage.mode=m;if(!D)return;if(m!=='canvas')feed();else{paint();fill()}}
 $('#mode').onclick=e=>{const b=e.target.closest('button');if(b)setMode(b.dataset.m)};
 function goToday(){if(!D)return;if(mode!=='canvas'){dayPick=null;feed();$('#feed').scrollTo({top:0,behavior:'smooth'})}else goDay(D.length-1,1)}
 $('#today').onclick=goToday;
 /* filter, find, keys */
-function apply(){const used=D.map(()=>0);for(const k of cards){const p=k.p,has=filter==='all'||(filter==='page'?p.pages.length:p.files.some(kind)),out=!has||!p.name.toLowerCase().includes(query);k.c.classList.toggle('dim',!!out);if(out)continue;const n=used[k.i]++,x=(n%2)*CW,y=HEAD+Math.floor(n/2)*CH;k.c.style.left=x+'px';k.c.style.top=y+'px';k.x=k.i*W+x;k.y=y}if(mode!=='canvas')feed();else{clamp(to);jump();see()}}
+function place(){const used=D.map(()=>0);for(const k of cards){const p=k.p,has=filter==='all'||(filter==='page'?p.pages.length:p.files.some(kind)),out=!has||!p.name.toLowerCase().includes(query);k.out=!!out;if(out)continue;const n=used[k.i]++,x=(n%2)*CW,y=HEAD+Math.floor(n/2)*CH;k.x=k.i*W+x;k.y=y;if(k.c){k.c.style.left=x+'px';k.c.style.top=y+'px'}}}
+function apply(){place();if(mode!=='canvas')feed();else{clamp(to);jump();fill()}}
 $('#seg').onclick=e=>{const b=e.target.closest('button');if(!b)return;filter=b.dataset.f;[...$('#seg').children].forEach(x=>x.classList.toggle('on',x===b));apply()};
 $('#q').oninput=e=>{query=e.target.value.toLowerCase();apply()};
-$('#q').onkeydown=e=>{if(e.key==='Enter'){const k=[...cards].reverse().find(k=>!k.c.classList.contains('dim'));if(k)fly({s:1,x:innerWidth/2-(k.x+144),y:innerHeight/2-(k.y+138)})}if(e.key==='Escape'){e.target.value='';query='';apply();e.target.blur()}e.stopPropagation()};
+$('#q').onkeydown=e=>{if(e.key==='Enter'){const k=[...cards].reverse().find(k=>!k.out);if(k)fly({s:1,x:innerWidth/2-(k.x+144),y:innerHeight/2-(k.y+138)})}if(e.key==='Escape'){e.target.value='';query='';apply();e.target.blur()}e.stopPropagation()};
 addEventListener('keydown',e=>{if(!D||e.metaKey||e.ctrlKey)return;
  if(!$('#look').hidden){if(e.key==='ArrowRight')look(at+1);if(e.key==='ArrowLeft')look(at-1);if(e.key==='Escape'||e.key===' '){e.preventDefault();shut()}return}
  if(!$('#sheet').hidden){if(e.key==='Escape')fold();return}
- if(e.key==='/'){e.preventDefault();$('#q').focus()}else if(e.key==='t')goToday();else if(e.key==='r')setMode(mode==='renders'?'canvas':'renders');else if(mode!=='canvas')return;else if(e.key==='ArrowLeft')goDay(Math.max(0,dayAt()-1),to.s);else if(e.key==='ArrowRight')goDay(Math.min(D.length-1,dayAt()+1),to.s);else if(e.key==='1')fly({s:.2,x:innerWidth/2-(WW-W*3)*.2,y:90});else if(e.key==='2')goDay(dayAt(),1)});
+ if(e.key==='/'){e.preventDefault();$('#q').focus()}else if(e.key==='t')goToday();else if(e.key==='r')setMode(mode==='renders'?'canvas':'renders');else if(mode!=='canvas')return;else if(e.key==='ArrowLeft')goDay(Math.max(0,dayAt()-1),to.s);else if(e.key==='ArrowRight')goDay(Math.min(D.length-1,dayAt()+1),to.s);else if(e.key==='1')fly({s:.2,x:innerWidth/2-(WW-W*3)*.2,y:TOP});else if(e.key==='2')goDay(dayAt(),1)});
 addEventListener('resize',()=>{if(D){clamp(to);jump()}});
 // A saved scan shows at once; when a newer one exists, take it, but never while something is open on top.
-window.fresh=async()=>{if(!DATA||!$('#sheet').hidden||!$('#look').hidden)return;try{const r=await fetch('data.json');if(r.ok&&(await r.json()).built!==DATA.built)location.reload()}catch{}};
-addEventListener('focus',()=>fresh());setTimeout(()=>fresh(),45000);
+// Swapped in place: same camera, and a card that did not change keeps its element, so nothing blinks.
+let asking=false;
+window.fresh=async()=>{if(!DATA||WANT||asking||DATA.remote)return;asking=true;try{let q='?open=1';for(let n=0;n<80;n++){const r=await fetch('version.json'+q);q='';if(!r.ok)break;const v=await r.json();if(v.at&&v.at!==DATA.at){const d=await fetch('data.json');if(d.ok)adopt(await d.json())}if(n&&!v.busy||document.visibilityState==='hidden')break;await new Promise(s=>setTimeout(s,2000))}}catch{}finally{asking=false}};
+let waiting=null;
+function adopt(next){const busy=!$('#sheet').hidden||!$('#look').hidden||drag||scrubbing;if(busy){if(!waiting)setTimeout(()=>{const w=waiting;waiting=null;if(w)adopt(w)},1200);waiting=next;return}
+ if(next.at===DATA.at)return;
+ const key=k=>k.day.date+'|'+k.p.name,old=new Map(cards.filter(k=>k.c).map(k=>[key(k),k])),before=DATA;DATA=next;D=DATA.days;
+ cols.forEach(c=>c.remove());cards.length=0;lay();WW=D.length*W;
+ for(const k of cards){const o=old.get(key(k));if(o&&JSON.stringify(o.p)===JSON.stringify(k.p)){k.c=o.c;k.full=o.full}}
+ place();makeScrub();if(mode==='canvas'){cards.forEach(k=>{if(k.c&&!k.out)mount(k)});paint();fill()}else if(mode!=='renders'||JSON.stringify(before.days.map(d=>d.renders))!==JSON.stringify(D.map(d=>d.renders))){const y=$('#feed').scrollTop;paint();feed();$('#feed').scrollTop=y}}
+addEventListener('focus',()=>fresh());setTimeout(()=>fresh(),1500);
 // WebKit reports a trackpad pinch as gesture events, not as ctrl+wheel.
 let pinch=1;addEventListener('gesturestart',e=>{e.preventDefault();pinch=to.s});addEventListener('gesturechange',e=>{e.preventDefault();if(!open())zoomAt(e.clientX,e.clientY,pinch*e.scale,true)});
 // The entrance, replayed every time the window is shown: the camera settles in and the cards land one after another.
@@ -130,12 +162,12 @@ let pinch=1;addEventListener('gesturestart',e=>{e.preventDefault();pinch=to.s});
 const saveView=()=>{if(DATA&&!DATA.showcase&&typeof WW==='number'&&mode==='canvas')try{localStorage['view.cam']=JSON.stringify({dx:to.x-(innerWidth-WW-20),y:to.y,s:to.s})}catch{}};setInterval(saveView,2000);addEventListener('pagehide',saveView);
 window.leave=()=>{saveView();if(!calm&&mode==='canvas')document.body.classList.add('away')};
 window.arrive=()=>{document.body.classList.remove('away');if(!D||calm||mode!=='canvas'||!$('#sheet').hidden||!$('#look').hidden)return;
- const x=to.x,y=to.y,s=to.s,k=.78;Object.assign(cam,{s:s*k,x:innerWidth/2-(innerWidth/2-x)*k,y:y+70});vel.x=vel.y=vel.s=0;see();paint();kick();
- const seen=cards.filter(c=>!c.c.classList.contains('off')).map(c=>[c,c.c.getBoundingClientRect()]).filter(([,r])=>r.right>0&&r.left<innerWidth&&r.top<innerHeight).sort((a,b)=>(a[1].left+a[1].top*1.4)-(b[1].left+b[1].top*1.4));
+ const x=to.x,y=to.y,s=to.s,k=.88;Object.assign(cam,{s:s*k,x:innerWidth/2-(innerWidth/2-x)*k,y:y+40});vel.x=vel.y=vel.s=0;pace=.26;paint();fill();kick();
+ const z=cam.s,seen=cards.filter(c=>c.c).map(c=>[c,c.x*z+cam.x,c.y*z+cam.y]).filter(([,l,t])=>l+300*z>0&&l<innerWidth&&t<innerHeight).sort((a,b)=>(a[1]+a[2]*1.4)-(b[1]+b[2]*1.4)),n=Math.max(1,seen.length);
  const ease='cubic-bezier(.2,1.15,.3,1)';
- seen.forEach(([c],i)=>c.c.animate([{opacity:0,transform:'translateY(90px) scale(.82) rotate(2deg)'},{opacity:1,transform:'none'}],{duration:560,delay:60+i*38,easing:ease,fill:'backwards'}));
- $('#top').animate([{transform:'translate(-50%,-80px)'},{transform:'translate(-50%,0)'}],{duration:520,delay:120,easing:ease,fill:'backwards'});
- ticks.forEach((t,i)=>t.animate([{opacity:0,transform:'translateY(40px)'},{opacity:getComputedStyle(t).opacity,transform:'none'}],{duration:380,delay:100+i*14,easing:ease,fill:'backwards'}))};
+ seen.forEach(([c],i)=>c.c.animate([{opacity:0,transform:'translateY(60px) scale(.86) rotate(1.5deg)'},{opacity:1,transform:'none'}],{duration:300,delay:120*i/n,easing:ease,fill:'backwards'}));
+ $('#top').animate([{transform:'translate(-50%,-80px)'},{transform:'translate(-50%,0)'}],{duration:320,delay:40,easing:ease,fill:'backwards'});
+ bar.animate([{opacity:0,transform:'translate(-50%,50px)'},{opacity:1,transform:'translate(-50%,0)'}],{duration:320,delay:60,easing:ease,fill:'backwards'})};
 const keys=show=>{$('#keys').hidden=!show};
 $('#help').onclick=()=>keys($('#keys').hidden);$('#keys').onclick=e=>{if(e.target.id==='keys')keys(false)};
 addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;if(e.key==='?')keys($('#keys').hidden);else if(e.key==='Escape')keys(false)});
@@ -150,7 +182,7 @@ const ROWS=[['Orb in Rex','orb',[['always','Always'],['hover','On hover'],['off'
  ['Opens in','start',[['last','Last used'],['canvas','Canvas'],['wall','Wall'],['day','Day'],['renders','Renders']]]];
 function drawSettings(){const box=$('#settings .card2');box.textContent='';box.append(el('h3',null,'Settings'));
  for(const [name,key,choices,native] of ROWS){if(native&&!macPrefs)continue;const row=el('div','srow'),seg=el('div','sseg'),cur=native?macPrefs[key]:mine(key,choices[0][0]);
-  for(const [v,say] of choices){const b=el('button',v===cur?'on':'',say);b.onclick=()=>{if(native)mac().postMessage(`set:${key}:${v}`);else{localStorage['set.'+key]=v;drawSettings()}};seg.append(b)}
+  for(const [v,say] of choices){const b=el('button',v===cur?'on':'',say);b.onclick=()=>{if(native)mac().postMessage(`set:${key}:${v}`);else{localStorage['set.'+key]=v;EXT.changed?.();drawSettings()}};seg.append(b)}
   row.append(el('span',null,name),seg);box.append(row)}
  if(!DATA.showcase){const row=el('div','srow'),seg=el('div','sseg');for(const n of [30,90]){const b=el('button',D.length===n?'on':'',n+' days');b.onclick=async()=>{if(D.length===n)return;b.textContent='Reading…';await fetch('/days',{method:'POST',headers:{'X-Token':DATA.token},body:JSON.stringify({id:String(n)})});
    for(let i=0;i<120;i++){try{const r=await fetch('data.json');if(r.ok&&(await r.json()).days.length===n)return location.reload()}catch{}await new Promise(s=>setTimeout(s,1500))}b.textContent='Still reading, reopen soon'};seg.append(b)}

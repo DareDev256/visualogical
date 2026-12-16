@@ -39,9 +39,11 @@ func sidebarShown() -> Bool {
     guard let d = UserDefaults(suiteName: rexBundle) else { return true }
     return !d.bool(forKey: "Workspace.sidebarCollapsed") && (d.string(forKey: "Workspace.sidebarPosition") ?? "left") == "left"
 }
+/// How far in from the left the orb sits. Another app's orb beside it needs another number (mac/build.sh, ORB_X).
+let orbX = CGFloat(Double(setting("VisualogicalOrbX") ?? "") ?? 105)
 func orbSpot() -> NSPoint? {
     guard let w = rexWindow() else { return nil }
-    return sidebarShown() ? NSPoint(x: w.minX + 105, y: w.minY + 25) : NSPoint(x: w.midX, y: w.maxY - 7)
+    return sidebarShown() ? NSPoint(x: w.minX + orbX, y: w.minY + 25) : NSPoint(x: w.midX, y: w.maxY - 7)
 }
 
 func floating(_ size: NSSize) -> NSPanel {
@@ -72,8 +74,8 @@ final class Clickable: NSView {
 }
 
 final class Orb: NSObject {
-    let panel = floating(NSSize(width: 36, height: 36))
-    private let view = Clickable(frame: NSRect(x: 0, y: 0, width: 36, height: 36))
+    let panel = floating(NSSize(width: 28, height: 28))
+    private let view = Clickable(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
     private let art = CALayer(), ring = CAShapeLayer(), dot = CAShapeLayer(), badge = CAShapeLayer()
     private var over = false
     var hovered: (Bool) -> Void = { _ in }
@@ -81,7 +83,7 @@ final class Orb: NSObject {
     init(open: @escaping () -> Void) {
         super.init()
         view.wantsLayer = true
-        art.frame = view.bounds
+        art.frame = NSRect(x: -4, y: -4, width: 36, height: 36)   // drawn on 36, shown in a 28 pt slot beside its neighbours
         ring.path = CGPath(ellipseIn: CGRect(x: 10.75, y: 10.75, width: 14.5, height: 14.5), transform: nil)
         ring.fillColor = nil
         ring.lineWidth = 1.5
@@ -111,6 +113,11 @@ final class Orb: NSObject {
             let item = NSMenuItem(title: "Visualogical Settings…", action: #selector(Orb.openSettings), keyEquivalent: "")
             item.target = self
             m.addItem(item)
+            if setting("VisualogicalPane") != nil {
+                let pane = NSMenuItem(title: "Open as pane in Rex", action: #selector(Orb.openPane), keyEquivalent: "")
+                pane.target = self
+                m.addItem(pane)
+            }
             return m
         }
         panel.contentView = view
@@ -118,6 +125,12 @@ final class Orb: NSObject {
         paint()
     }
     @objc func openSettings() { settings() }
+    @objc func openPane() {
+        guard let words = setting("VisualogicalPane")?.split(separator: " ").map(String.init), words.count > 1 else { return }
+        let run = Process(); run.executableURL = URL(fileURLWithPath: NSString(string: words[0]).expandingTildeInPath)
+        run.arguments = words.dropFirst().map { NSString(string: $0).expandingTildeInPath }
+        try? run.run()
+    }
     func mark(drive: Bool = false) {
         badge.fillColor = (drive ? NSColor(red: 0.25, green: 0.65, blue: 1, alpha: 1) : NSColor(red: 1, green: 0.22, blue: 0.37, alpha: 1)).cgColor
         badge.isHidden = false
@@ -132,7 +145,7 @@ final class Orb: NSObject {
     }
     func place(_ visible: Bool) {
         guard visible, Pref.orb != "off", let spot = orbSpot() else { panel.orderOut(nil); return }
-        panel.setFrameOrigin(NSPoint(x: spot.x - 18, y: spot.y - 18))
+        panel.setFrameOrigin(NSPoint(x: spot.x - 14, y: spot.y - 14))
         paint()
         panel.orderFrontRegardless()
     }
@@ -157,7 +170,7 @@ final class FreshTray {
     }
     private var recent: [String] { get { Pref.store.stringArray(forKey: "recent") ?? [] } set { Pref.store.set(newValue, forKey: "recent") } }
     private let root = NSHomeDirectory() + "/Projects"
-    private let skip = try! NSRegularExpression(pattern: "/(frames?|thumbs?|sprites?|tiles?|textures?|node_modules|public/assets|assets/ui|coverage|__snapshots__|test-results|fixtures|nsfw|vault|private|secrets|build|dist|\\.[^/]+)/", options: [.caseInsensitive])
+    private let skip = try! NSRegularExpression(pattern: "/(frames?|thumbs?|sprites?|tiles?|textures?|node_modules|public/assets|assets/ui|coverage|__snapshots__|test-results|fixtures|nsfw|vault|private|secrets|build|dist|\\.[^/]+\(setting("VisualogicalSkip") ?? ""))/", options: [.caseInsensitive])
     private let kinds: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "mp4", "mov", "webm"]
 
     func start() {

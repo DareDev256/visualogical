@@ -1,5 +1,5 @@
 """Read-only scan: media, local pages, your commits, a summary and links per project. Root: $WORK_ROOT or ~/Projects (category/project)."""
-import collections, datetime as dt, fnmatch, hashlib, json, os, re, subprocess
+import collections, concurrent.futures, datetime as dt, fnmatch, hashlib, json, os, re, subprocess, sys
 ROOT = os.path.realpath(os.path.expanduser(os.environ.get("WORK_ROOT", "~/Projects"))); DAYS_FILE = os.path.expanduser("~/.config/work-timeline/days")
 def saved_days():
     """30 or 90, as picked in Settings."""
@@ -8,7 +8,12 @@ def saved_days():
     except OSError: return 30
 DAYS = int(os.environ.get("WORK_DAYS", 0)) or saved_days()
 ONLY = set(filter(None, os.environ.get("WORK_ONLY", "").split(",")))  # showcase: nothing but these projects
-SKIP = re.compile(r"/(frames?|thumbs?|sprites?|tiles?|textures?|node_modules|public/assets|assets/ui|coverage|__snapshots__|test-results|fixtures|[^/]*cache[^/]*|[^/]*frames[^/]*|tmp|temp|chunks?|segments?|vendor|site-packages|nsfw|vault|private|secrets|\.[^/]+)(/|$)", re.I)
+def own_words():
+    """Extra folder names never read, one per line: private/skip-words.txt beside this file, when there is one."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "private", "skip-words.txt")) as f: return "".join("|" + re.escape(w.strip()) for w in f if w.strip())
+    except OSError: return ""
+SKIP = re.compile(r"/(frames?|thumbs?|sprites?|tiles?|textures?|node_modules|public/assets|assets/ui|coverage|__snapshots__|test-results|fixtures|[^/]*cache[^/]*|[^/]*frames[^/]*|tmp|temp|chunks?|segments?|vendor|site-packages|nsfw|vault|private|secrets|\.[^/]+" + own_words() + r")(/|$)", re.I)
 VID = (".mp4", ".mov", ".webm"); IMG = (".png", ".jpg", ".jpeg", ".gif", ".webp"); PDF = (".pdf",)
 # Renders: the finished work worth a look, a flat list per day. The scan keeps everything; worth() decides what is finished.
 MINSIZE = {"img": 40_000, "vid": 250_000, "pdf": 20_000}
@@ -94,37 +99,91 @@ def group_of(name):
             if fnmatch.fnmatch(name.lower(), pat.strip().lower()) and label.strip(): return label.strip()
     except OSError: pass
     return ""
-def scan():
+def walk(top):
+    """Every folder under top as (path, [file entries]), links never followed into. One directory read each, no extra lookups."""
+    stack = [top]
+    while stack:
+        base = stack.pop(); files = []
+        try: it = os.scandir(base)
+        except OSError: continue
+        with it:
+            for e in it:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if e.name not in ("node_modules", "dist", "build", "venv") and not SKIP.search("/" + e.name + "/"): stack.append(e.path)
+                    elif e.name == "page.html" or e.name.lower().endswith(WANTED): files.append(e)
+                except OSError: continue
+        yield base, files
+WANTED = IMG + VID + PDF
+def gitlog(me, project, since):
+    r = subprocess.run(["git", "-C", project, "log", "--all", "--no-merges", f"--author={me}", f"--since={int(since)}", "--format=%at%x09%s"], capture_output=True, text=True, errors="replace")
+    return [l.partition("\t")[::2] for l in r.stdout.splitlines()]
+def read_files(project, top, since):
+    """This project's pictures, clips, PDFs and pages changed since then: [kind, when, path, size]."""
+    out = []
+    for base, files in walk(project):
+        if not files or SKIP.search(base[len(top.rstrip(os.sep)):] + "/"): continue
+        for e in files:
+            n, path = e.name, e.path; page = n == "page.html" and ("artifact-sources" in base or "docs/pages" in base)
+            if n == "page.html" and not page: continue
+            try: st = e.stat()
+            except OSError: continue
+            pdf = n.lower().endswith(PDF)
+            # The date and size first: most files are old, and following every path to its real place is the slow part.
+            if st.st_mtime < since or not (page or st.st_size >= (20_000 if pdf else 40_000)) or not inside(path, project): continue
+            out.append(["pages" if page else "pdfs" if pdf else "media", st.st_mtime, path, st.st_size])
+    return out
+HOT = 2 * 86400  # a quick scan reads again only the projects touched in the last two days, and any that moved since
+def touched(project):
+    """The newest sign of life that costs nothing to read: the folder itself, its git index and its git head."""
+    best = 0
+    for p in (project, os.path.join(project, ".git", "index"), os.path.join(project, ".git", "logs", "HEAD")):
+        try: best = max(best, os.stat(p).st_mtime)
+        except OSError: pass
+    return best
+def scan(store=None, quick=False):
+    """store: a file that keeps what each project held, so quick=True can skip the ones nobody touched."""
     now = dt.datetime.now(); first = now.date() - dt.timedelta(days=DAYS - 1); since = dt.datetime.combine(first, dt.time()).timestamp()
     data = collections.defaultdict(lambda: collections.defaultdict(lambda: {"media": [], "pages": [], "pdfs": [], "log": []})); where = {}; paths = {}; pagedirs = {}; SIZES = {}
     me = subprocess.run(["git", "config", "--global", "user.name"], capture_output=True, text=True).stdout.strip()
+    kept = {}
+    if store:
+        try:
+            with open(store) as f: kept = json.load(f)
+            if kept.get("key") != [ROOT, DAYS, me, SKIP.pattern]: kept = {}
+        except (OSError, ValueError, AttributeError): pass
+    kept = kept.get("projects", {}); keep = {}; begun = now.timestamp()
     cats = [(c.name, os.path.realpath(c.path), ROOT, True) for c in os.scandir(ROOT)] + [(os.path.basename(x.rstrip(os.sep)), x, x, False) for x in extra_roots()]
-    for cat_name, category, top, check in cats:
-        if cat_name.startswith(("_", ".")) or (check and not beneath(category, top)) or not os.path.isdir(category): continue
-        for pr in os.scandir(category):
-            project = os.path.realpath(pr.path)
-            if pr.name.startswith(".") or not beneath(project, top) or not os.path.isdir(project): continue
-            if ONLY and pr.name not in ONLY: continue
-            if project in where.values(): continue  # a shortcut to a project already scanned
-            name = pr.name if where.get(pr.name, project) == project else f"{cat_name}/{pr.name}"; where[name] = project
-            for base, dirs, names in os.walk(project):
-                dirs[:] = [d for d in dirs if d not in ("node_modules", "dist", "build", "venv") and not SKIP.search("/" + d + "/")]
-                if SKIP.search(base[len(top.rstrip(os.sep)):] + "/"): continue
-                for n in names:
-                    path = os.path.join(base, n); page = n == "page.html" and ("artifact-sources" in base or "docs/pages" in base)
-                    if not (page or n.lower().endswith(IMG + VID + PDF)) or not inside(path, project): continue
-                    try: st = os.stat(path)
-                    except OSError: continue
-                    pdf = n.lower().endswith(PDF)
-                    if st.st_mtime >= since and (page or st.st_size >= (20_000 if pdf else 40_000)): SIZES[path] = st.st_size; data[dt.date.fromtimestamp(st.st_mtime)][name]["pages" if page else "pdfs" if pdf else "media"].append((st.st_mtime, path))
-            if me and os.path.isdir(os.path.join(project, ".git")):
-                r = subprocess.run(["git", "-C", project, "log", "--all", "--no-merges", f"--author={me}", f"--since={int(since)}", "--format=%at%x09%s"], capture_output=True, text=True, errors="replace")
-                for line in r.stdout.splitlines():
-                    at, _, s = line.partition("\t"); day = dt.date.fromtimestamp(int(at))
-                    if day >= first and not s.startswith(("measure:", "wip", "index on", "untracked files")) and s not in data[day][name]["log"]: data[day][name]["log"].append(s)
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        work = []; taken = set()
+        for cat_name, category, top, check in cats:
+            if cat_name.startswith(("_", ".")) or (check and not beneath(category, top)) or not os.path.isdir(category): continue
+            for pr in os.scandir(category):
+                project = os.path.realpath(pr.path)
+                if pr.name.startswith(".") or not beneath(project, top) or not os.path.isdir(project): continue
+                if ONLY and pr.name not in ONLY: continue
+                if project in taken: continue  # a shortcut to a project already scanned
+                taken.add(project)
+                name = pr.name if where.get(pr.name, project) == project else f"{cat_name}/{pr.name}"; where[name] = project
+                old = kept.get(project); moved = touched(project)
+                if quick and old and moved < old["at"] - 5 and max([moved] + [f[1] for f in old["files"]]) < begun - HOT: keep[project] = old; continue
+                git = pool.submit(gitlog, me, project, since) if me and os.path.isdir(os.path.join(project, ".git")) else None
+                keep[project] = {"at": begun, "files": read_files(project, top, since), "log": []}; work.append((project, git))
+        for project, git in work:
+            if git: keep[project]["log"] = [[int(at), s] for at, s in git.result()]
+    for name, project in where.items():
+        for kind, m, path, size in keep[project]["files"]:
+            if m >= since: SIZES[path] = size; data[dt.date.fromtimestamp(m)][name][kind].append((m, path))
+        for at, s in keep[project]["log"]:
+            day = dt.date.fromtimestamp(at)
+            if day >= first and not s.startswith(("measure:", "wip", "index on", "untracked files")) and s not in data[day][name]["log"]: data[day][name]["log"].append(s)
+    if store and not ONLY:
+        tmp = f"{store}.{os.getpid()}.part"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump({"key": [ROOT, DAYS, me, SKIP.pattern], "projects": keep}, f)
+        os.replace(tmp, store)
     def item(m, p):
         i = fid(p); paths[i] = p
-        return {"i": i, "n": os.path.basename(p), "v": int(p.lower().endswith(VID)), "k": "pdf" if p.lower().endswith(PDF) else "vid" if p.lower().endswith(VID) else "img", "t": dt.datetime.fromtimestamp(m).strftime("%H:%M")}
+        return {"i": i, "m": int(m), "n": os.path.basename(p), "v": int(p.lower().endswith(VID)), "k": "pdf" if p.lower().endswith(PDF) else "vid" if p.lower().endswith(VID) else "img", "t": dt.datetime.fromtimestamp(m).strftime("%H:%M")}
     def pageitem(m, p):
         d = os.path.dirname(p); i = fid(p); pagedirs[i] = os.path.realpath(d)
         pics = []
@@ -191,3 +250,13 @@ def scan():
             day["renders"] = [dict(r, n="", p="", g="") for r in day["renders"] if r["k"] in ("img", "vid")]
             day["projects"] = [p for p in day["projects"] if p["files"]]
     return {"built": f"{now:%b %-d %H:%M}", "at": int(now.timestamp()), "days": days, "info": info, "showcase": bool(ONLY)}, paths, pagedirs
+def main(out, seen=None, store=None, how="full"):
+    """python3 collect.py OUT.json [SESSIONS.json] [PROJECTS.json] [full|quick]: one scan in its own process, so the server never waits on it."""
+    data, paths, pagedirs = scan(store or None, how == "quick")
+    if seen and not ONLY:
+        try: import sessions; sessions.attach(data, paths, pagedirs, sessions.scan(seen))
+        except Exception as e: print("sessions:", e, flush=True)  # no session chips, the rest still shows
+    tmp = f"{out}.{os.getpid()}.part"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump([data, paths, pagedirs], f)
+    os.replace(tmp, out)
+if __name__ == "__main__": main(*sys.argv[1:5])

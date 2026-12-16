@@ -9,7 +9,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
 
-const REPO_NAME = "rex-media-timeline";
+const REPO_NAME = "visualogical";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DOCS = ["README.md", "SUPPORT.md", "SECURITY.md"];

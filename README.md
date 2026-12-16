@@ -5,7 +5,7 @@
 <p align="center">Everything you made, by day. A Mac window that turns the pictures, clips, pages and commits in your project folders into a timeline you can fly through. Local only.</p>
 
 <p align="center">
-<a href="https://github.com/DareDev256/rex-media-timeline/actions/workflows/ci.yml"><img src="https://github.com/DareDev256/rex-media-timeline/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<a href="https://github.com/DareDev256/visualogical/actions/workflows/ci.yml"><img src="https://github.com/DareDev256/visualogical/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 <img src="https://img.shields.io/badge/platform-macOS-black" alt="Platform: macOS">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
 </p>
@@ -44,8 +44,8 @@ macOS only. You need:
 - `ffmpeg`, for clip thumbnails (`brew install ffmpeg`); pictures use the built-in `sips`
 
 ```sh
-git clone https://github.com/DareDev256/rex-media-timeline.git
-cd rex-media-timeline
+git clone https://github.com/DareDev256/visualogical.git
+cd visualogical
 sh mac/build.sh                     # builds ~/Applications/Visualogical.app
 ./timeline                          # starts the local server and opens the window
 ```

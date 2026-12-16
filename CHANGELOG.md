@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- **Faster.** The canvas keeps only the cards near the view, and lays itself out at the zoom it is seen at. With a month of work loaded (671 stacks) the window answers in about 70 ms, lands in under half a second, pans at 60 frames a second and holds less than half the memory it did.
+- A newer scan is swapped in place: no reload, the camera stays where it was, and cards that did not change are not redrawn.
+- Scans run in their own process, so pictures and pages never wait for one. A quick scan skips the projects nobody touched.
+- A picture saved again under the same name is fetched again (its thumbnail used to stay old for a day).
+- Long lists (Renders, Scroll, Wall) hold only the pictures near the view. The Day view opens on the last day with work in it.
+- A key reaches a running window in milliseconds through `mac/toggle.c`, instead of starting a second copy of the app. ⌘Q tucks the window away; Shift ⌘Q quits. `visualogical build` rebuilds and restarts it after an update.
+- `mac/bench.sh URL out.json` times the real window without showing it.
+
 ## 0.2.0 (unreleased)
 
 - **Renders view** (R): finished work worth a look, one flat grid per day, newest first, filtered by Images, Videos, PDFs or Pages. A rule set (`worth()` in `collect.py`) leaves out drafts: draft-named folders, contact sheets and frames, poster frames, numbered runs (shown as one tile with "+N"), older versions of a video or PDF, files under the size floor, and a per-project and per-day cap. The bottom of the view says what each rule left out. Your own folder names go in `~/.config/work-timeline/renders-skip.txt`.

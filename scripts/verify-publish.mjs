@@ -84,10 +84,11 @@ if (!existsSync(DENY)) {
 }
 
 // ---- 3. History sweep -----------------------------------------------------
+// What a push would send: branches and tags. Local snapshot tags (wip-*) stay home; the pre-push hook refuses them.
 // The check that tells a clean tree from a clean repo. --format=fuller includes author AND committer.
 if (hasGit && terms.length) {
   let log = "";
-  try { log = run("git log -p --all --format=fuller", 1 << 28); } catch { /* no commits yet */ }
+  try { log = run("git log -p --format=fuller --branches --remotes --exclude=wip-* --tags", 1 << 28); } catch { /* no commits yet */ }
   if (!log) {
     console.log("note  no commits yet: history check deferred, RE-RUN after committing");
   } else {

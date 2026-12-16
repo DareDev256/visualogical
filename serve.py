@@ -1,32 +1,37 @@
 """Local only: 127.0.0.1, serves only files the scan listed, makes thumbnails on demand, opens project folders."""
-import http.server, json, mimetypes, os, secrets, shutil, stat, subprocess, sys, tempfile, threading, time, urllib.parse
-import collect, resume, drive, sessions
+import http.server, json, mimetypes, os, re, secrets, shutil, stat, subprocess, sys, tempfile, threading, time, urllib.parse
+import collect, resume, drive
 HERE = os.path.dirname(os.path.abspath(__file__)); CACHE = os.path.expanduser(os.environ.get("WORK_CACHE", "~/Library/Caches/work-timeline"))
 PORT = int(os.environ.get("PORT", 47831)); TOKEN = secrets.token_urlsafe(24); SLOTS = threading.Semaphore(3); LOCK = threading.Lock()
-STATE = {"data": None, "paths": {}, "pages": {}, "at": 0, "busy": False}
+STATE = {"data": None, "paths": {}, "pages": {}, "at": 0, "busy": False, "full": 0}
 PAGE_ASSETS = collect.IMG + collect.VID + (".html", ".css", ".js", ".woff2", ".svg")
 os.makedirs(CACHE, mode=0o700, exist_ok=True)
+# private/ holds the owner's own extras (plugin.py and private/web). The open copy has no such folder and runs without it.
+PRIVATE = os.path.join(HERE, "private"); plugin = None
+if os.path.isfile(os.path.join(PRIVATE, "plugin.py")):
+    sys.path.append(PRIVATE); import plugin; plugin.attach(sys.modules[__name__])
 # The last scan is kept on disk, so the page opens at once and the new scan replaces it when it is ready.
 def last():
     return os.path.join(CACHE, "scan-" + collect.fid(json.dumps([collect.ROOT, collect.DAYS, sorted(collect.ONLY)])) + ".json")
 def publish(data, paths, pages, at):
-    STATE.update(data=json.dumps(dict(data, token=TOKEN, rex=resume.available())).encode(), paths=paths, pages=pages, at=at)
+    STATE.update(data=json.dumps(dict(data, token=TOKEN, rex=resume.available())).encode(), paths=paths, pages=pages, at=at, stamp=data["at"])
 def recall():
     try:
         with open(last()) as f: data, paths, pages = json.load(f)
         publish(data, paths, pages, 0)
     except (OSError, ValueError): pass
-def refresh():
+def refresh(how):
+    """The scan runs in its own process: this one only loads the answer, so a page request never waits on it."""
     try:
         asked = collect.DAYS; LAST = last()
-        data, paths, pages = collect.scan()
-        if not collect.ONLY:
-            try: sessions.attach(data, paths, pages, sessions.scan(os.path.join(CACHE, "sessions.json")))
-            except Exception as e: print("sessions:", e, flush=True)  # no session lens, the rest still shows
+        cmd = [sys.executable, os.path.join(HERE, "collect.py"), LAST, os.path.join(CACHE, "sessions.json"), os.path.join(CACHE, "projects.json"), how]
+        done = subprocess.run(cmd, env=dict(os.environ, WORK_DAYS=str(asked)), capture_output=True, text=True, timeout=900)
+        if done.returncode: print("scan:", done.stderr.strip()[-400:], flush=True); return
+        if how == "full": STATE["full"] = time.time()
+        with open(LAST) as f: data, paths, pages = json.load(f)
         publish(data, paths, pages, time.time())
-        with open(os.open(LAST + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump([data, paths, pages], f)
-        os.replace(LAST + ".part", LAST)
         threading.Thread(target=warm, args=(data, paths), daemon=True).start()
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e: print("scan:", e, flush=True)
     finally:
         STATE["busy"] = False
     if asked != collect.DAYS: kick()   # the history length changed while this scan ran
@@ -40,22 +45,27 @@ def warm(data, paths):
                 for i in [f["i"] for f in p["files"][:8]] + [g["thumb"] for g in p["pages"] if g["thumb"]]:
                     try: thumb(i, paths[i])
                     except (OSError, KeyError, subprocess.TimeoutExpired): pass
+                for i in [f["i"] for f in p["files"][:1]]:
+                    try: small(i, paths[i])
+                    except (OSError, KeyError, subprocess.TimeoutExpired): pass
             for i in [r.get("thumb") or r["i"] for r in day.get("renders", [])[:24] if r["k"] != "page" or r.get("thumb")]:
                 try: thumb(i, paths[i])
                 except (OSError, KeyError, subprocess.TimeoutExpired): pass
     finally: WARM.release()
 def kick():
+    """A full scan now and then; in between, a quick one that skips the projects nobody touched."""
     with LOCK:
-        if not STATE["busy"]: STATE["busy"] = True; threading.Thread(target=refresh, daemon=True).start()
+        if not STATE["busy"]: STATE["busy"] = True; threading.Thread(target=refresh, args=("quick" if time.time() - STATE["full"] < 3600 else "full",), daemon=True).start()
 def work_file(path, top=None):
     """Resolve in-root links, then open each component without following any replacement links."""
     real = os.path.realpath(path)
-    on_drive = top is None and drive.allowed(real)
-    if not on_drive and not collect.beneath(real, collect.ROOT):
+    on_drive = top is None and (drive.allowed(real) or bool(plugin and plugin.allowed(real)))
+    base = next((r for r in [collect.ROOT] + collect.extra_roots() if collect.beneath(real, r)), None)  # roots.txt folders are scanned, so they are served too
+    if not on_drive and not base:
         raise FileNotFoundError(path)
     if top is not None and (not collect.beneath(real, top) or not real.lower().endswith(PAGE_ASSETS)):
         raise FileNotFoundError(path)
-    if top is None and not on_drive and collect.SKIP.search(real[len(collect.ROOT.rstrip(os.sep)):]):
+    if top is None and not on_drive and collect.SKIP.search(real[len(base.rstrip(os.sep)):]):
         raise FileNotFoundError(path)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     parts = real.split(os.sep)[1:]
@@ -74,7 +84,7 @@ def work_file(path, top=None):
     except BaseException:
         f.close()
         raise
-def known(i): return STATE["paths"].get(i) or drive.STATE["paths"].get(i)
+def known(i): return STATE["paths"].get(i) or drive.STATE["paths"].get(i) or (plugin.known(i) if plugin else None)
 def thumb(i, src):
     with work_file(src) as f:
         st = os.fstat(f.fileno()); out = os.path.join(CACHE, f"{i}-{st.st_dev}-{st.st_ino}-{st.st_mtime_ns}-{st.st_size}.jpg")
@@ -99,6 +109,16 @@ def thumb(i, src):
                 code = drive.run_tracked(cmd, 40, fds) if drive.allowed(src) else subprocess.run(cmd, capture_output=True, timeout=40, pass_fds=fds).returncode
                 if code == 0 and os.path.isfile(tmp) and os.path.getsize(tmp): os.replace(tmp, out)
         return out if os.path.exists(out) else None
+def small(i, src):
+    """The same picture at 160 px, for when the canvas is zoomed out and hundreds show at once."""
+    big = thumb(i, src)
+    if not big: return None
+    out = big[:-4] + "-s.jpg"
+    if not os.path.exists(out):
+        tmp = f"{out}.{threading.get_ident()}.jpg"
+        with SLOTS: subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", "160", big, "--out", tmp], capture_output=True, timeout=40)
+        if os.path.isfile(tmp) and os.path.getsize(tmp): os.replace(tmp, out)
+    return out if os.path.exists(out) else big
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
@@ -106,8 +126,8 @@ class H(http.server.BaseHTTPRequestHandler):
         # Our own window sends no cross-site marker; a page on another site does, and is refused.
         return self.headers.get("Host", "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost") and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
     def hidden_in_film(self, path):
-        """The film-safe server never answers anything about drives, opening or copying."""
-        return collect.ONLY and (path in ("/volumes.json", "/drive.json", "/drive/status", "/token", "/open", "/openin", "/copy", "/resume", "/launch") or path.startswith("/drive/"))
+        """The film-safe server never answers anything about drives, usage, agents, opening or copying."""
+        return collect.ONLY and (path in ("/volumes.json", "/drive.json", "/drive/status", "/token", "/open", "/openin", "/copy", "/resume", "/launch") or path.startswith("/drive/") or bool(plugin and plugin.hidden(path)))
     def send(self, code, body=b"", ctype="text/plain", extra=()):
         self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.send_header("X-Content-Type-Options", "nosniff"); self.send_header("X-Frame-Options", "SAMEORIGIN")
         for k, v in extra: self.send_header(k, v)
@@ -137,7 +157,16 @@ class H(http.server.BaseHTTPRequestHandler):
             if not self.local(): return self.send(403)
             path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path); parts = path.split("/")
             if self.hidden_in_film(path): return self.send(404)
-            if path in ("/", "/index.html", "/app.js", "/views.js", "/app.css"): return self.file(os.path.join(HERE, "web", path.lstrip("/") or "index.html"), [("Cache-Control", "no-store")])
+            if path in ("/", "/index.html"):
+                with open(os.path.join(HERE, "web", "index.html")) as f: page = f.read()
+                return self.send(200, page.replace("<!--extra-->", plugin.HEAD if plugin else "").encode(), "text/html; charset=utf-8", [("Cache-Control", "no-store")])
+            if path in ("/app.js", "/views.js", "/app.css"): return self.file(os.path.join(HERE, "web", path[1:]), [("Cache-Control", "no-store")])
+            if plugin and plugin.get(self, path, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)): return
+            if path == "/version.json":
+                # The page asks this instead of taking the whole scan again. open=1: the window just opened, so look for news.
+                if "open=1" in self.path and time.time() - STATE["at"] > 60: threading.Timer(1, kick).start()  # after the window has landed, never during
+                d = json.dumps({"at": STATE.get("stamp", 0), "busy": STATE["busy"]}).encode()
+                return self.send(200, d, "application/json", [("Cache-Control", "no-store")])
             if path == "/token": return self.send(200, TOKEN.encode(), "text/plain", [("Cache-Control", "no-store")])
             if path == "/volumes.json": return self.send(200, json.dumps(drive.volumes()).encode(), "application/json", [("Cache-Control", "no-store")])
             if path == "/drive/status":
@@ -150,14 +179,14 @@ class H(http.server.BaseHTTPRequestHandler):
                 if not STATE["data"]: kick(); return self.send(503)
                 if time.time() - STATE["at"] > 300: kick()
                 return self.send(200, STATE["data"], "application/json", [("Cache-Control", "no-store")])
-            if parts[1] in ("t", "f") and len(parts) == 3:
+            if parts[1] in ("t", "s", "f") and len(parts) == 3:
                 src = known(parts[2])
                 if not src: return self.send(404)
                 if parts[1] == "f":
                     try: f = work_file(src)
                     except OSError: return self.send(404)
                     with f: return self.stream(f, src)
-                try: out = thumb(parts[2], src)
+                try: out = (small if parts[1] == "s" else thumb)(parts[2], src)
                 except (OSError, subprocess.TimeoutExpired): return self.send(404)
                 return self.file(out, [("Cache-Control", "max-age=86400")]) if out else self.send(404)
             if parts[1] == "p" and len(parts) >= 4:
@@ -196,6 +225,7 @@ class H(http.server.BaseHTTPRequestHandler):
             os.makedirs(os.path.dirname(collect.DAYS_FILE), exist_ok=True)
             with open(collect.DAYS_FILE, "w") as f: f.write(str(asked))
             collect.DAYS = int(asked); recall(); STATE["at"] = 0; kick(); return self.send(200)
+        if plugin and plugin.post(self, self.path, asked, body): return
         if self.path not in ("/open", "/copy", "/resume", "/launch") or not target or not os.path.exists(target): return self.send(404)
         if self.path == "/resume":
             if collect.ONLY or not os.path.isdir(target) or drive.allowed(target): return self.send(403)
@@ -224,7 +254,7 @@ class HR(H):
         ip = self.client_address[0]; ok, at = self.seen.get(ip, (False, 0))
         if time.time() - at > 60: ok = bool(self.owner) and user_of(ip) == self.owner; self.seen[ip] = (ok, time.time())
         return ok
-    def hidden_in_film(self, path): return path in ("/token", "/open", "/openin", "/copy", "/resume", "/launch", "/jump", "/days", "/volumes.json", "/drive.json", "/drive/status", "/usage.json", "/now.json") or path.startswith("/drive/")
+    def hidden_in_film(self, path): return path in ("/token", "/open", "/openin", "/copy", "/resume", "/launch", "/days", "/volumes.json", "/drive.json", "/drive/status") or path.startswith("/drive/") or bool(plugin and plugin.hidden(path, remote=True))
     def do_POST(self): self.send(403)
     def do_GET(self):
         if self.local() and urllib.parse.urlsplit(self.path).path == "/data.json":
@@ -235,7 +265,7 @@ class HR(H):
         return super().do_GET()
 def remote():
     """Bind to the tailnet address only, and keep trying: Tailscale is often not up yet at login."""
-    if not os.path.exists(REMOTE_FLAG) or collect.ONLY: return
+    if not os.path.exists(REMOTE_FLAG) or collect.ONLY or os.environ.get("WORK_NO_REMOTE"): return
     while True:
         ip = next((w for w in tailscale("ip", "-4").split() if w.startswith("100.")), None)
         if ip:

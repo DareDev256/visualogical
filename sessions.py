@@ -1,6 +1,6 @@
 """Which agent session made which file. Reads the local session transcripts (Claude Code's, under ~/.claude/projects) for media paths; nothing leaves the Mac.
 A path counts when a session wrote it, printed it or named it. Only transcripts changed in the last few days are read, and only the part added since the last read."""
-import glob, json, os, re, time
+import glob, json, os, re, threading, time
 ROOT = os.path.expanduser(os.environ.get("AGENT_SESSIONS", "~/.claude/projects")); DAYS = 3
 HOME = os.path.expanduser("~").encode()
 EXT = re.compile(rb'(?:\.(?:png|jpe?g|webp|gif|mp4|mov|webm|pdf)|/page\.html)(?![\w/])', re.I)  # rare, so find these first and walk back to the start of the path
@@ -11,6 +11,7 @@ def paths_in(body):
         p = (p.group(0) if p else b"") + m.group(0)
         if p[:1] in (b"/", b"~") and len(p) > 6: yield p
 TITLE = re.compile(rb'"aiTitle":"((?:[^"\\]|\\.)*)"')
+LOCK = threading.Lock()  # scan() and made() share one cache file
 def load(cache):
     try:
         with open(cache) as f: return json.load(f)
@@ -45,9 +46,10 @@ def scan(cache):
         try: read_new(fp, e)
         except OSError: continue
         e["at"] = mt; keep[fp] = e
-    tmp = cache + ".part"
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(keep, f)
-    os.replace(tmp, cache)
+    with LOCK:
+        tmp = cache + ".part"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(keep, f)
+        os.replace(tmp, cache)
     return {os.path.basename(fp)[:-6]: {"title": e["title"], "at": e["at"], "paths": e["paths"]} for fp, e in keep.items()}
 def attach(data, paths, pages, found):
     """Give every render the sessions that made it (data["days"][i]["renders"][j]["s"]) and list those sessions in data["sessions"]."""
